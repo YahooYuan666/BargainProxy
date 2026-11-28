@@ -74,9 +74,11 @@ const preferredDefaultKey = "qfmodel"
 var DefaultModelMap = map[string]string{
 	"Qwen3.8-Max":   "qmodel_38max",
 	"Qwen3.8-Flash": "qfmodel",
-	// BP-311: the live listing (qprobe -catalog, 2026-11-11) carries
-	// Qwen4-Max-Preview behind qmodel_latest — the id qmodel_latest used to
-	// point at Qwen3.7-Max before that family was pulled.
+	// 2026-11-28 (qprobe -catalog, qoder CN): the preview renamed to GA —
+	// "Qwen4-Max" -> qmodel_latest. The id qmodel_latest used to point at
+	// Qwen3.7-Max before that family was pulled. The retired preview spelling
+	// stays as an alias so a cached/old route still resolves.
+	"Qwen4-Max":         "qmodel_latest",
 	"Qwen4-Max-Preview": "qmodel_latest",
 	"DeepSeek-V4-Pro":   "dmodel",
 	"DeepSeek-Flash":    "dfmodel",

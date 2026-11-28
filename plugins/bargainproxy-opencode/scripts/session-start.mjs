@@ -69,6 +69,18 @@ const FAMILIES = [
       { id: "bargainproxy-gemini-anthropic", name: "BargainProxy Gemini Anthropic", apiType: "anthropic-messages", v1: false },
     ],
   },
+  {
+    // AI Studio 是**独立额度池**（官方 Gemini API key，花的是订阅附带的
+    // $10/月 cloud credits），与反重力订阅配额是两套账。单开一族是为了让
+    // 用户在 ZCode 里能明确选“这条请求走哪套额度”，不会混着烧。
+    key: "aistudio",
+    label: "Gemini API",
+    providers: [
+      { id: "bargainproxy-aistudio-chat", name: "BargainProxy Gemini API Chat", apiType: "openai-chat-completions", v1: true },
+      { id: "bargainproxy-aistudio-responses", name: "BargainProxy Gemini API Response", apiType: "openai-responses", v1: true },
+      { id: "bargainproxy-aistudio-anthropic", name: "BargainProxy Gemini API Anthropic", apiType: "anthropic-messages", v1: false },
+    ],
+  },
 ];
 const PROVIDERS = FAMILIES.flatMap((f) => f.providers);
 const OUR_IDS = PROVIDERS.map((p) => p.id);
@@ -107,6 +119,7 @@ const LOCAL_MODEL_METADATA = {
   //     hydrogen maxTokens=1048576、claude 两个 250000，supportsThinking=true。
   // 直连（gemini-4-hydrogen）与桥接（*-agy）同名同档，两张表口径必须一致。
   "gemini-4-hydrogen": { contextWindow: 1000000, maxOutputTokens: 1048576, supportsImage: true, efforts: ["low", "medium", "high", "xhigh"] },
+  "gemini-4-hydrogen-api": { contextWindow: 1000000, maxOutputTokens: 1048576, supportsImage: true, efforts: ["low", "medium", "high", "xhigh"] },
   "gemini-4-hydrogen-agy": { contextWindow: 1000000, maxOutputTokens: 1048576, supportsImage: true, efforts: ["low", "medium", "high", "xhigh"] },
   "gemini-claude-sonnet-4-6": { contextWindow: 250000, maxOutputTokens: 250000, supportsImage: true, efforts: ["low", "medium", "high", "xhigh"] },
   "gemini-claude-sonnet-4-6-agy": { contextWindow: 250000, maxOutputTokens: 250000, supportsImage: true, efforts: ["low", "medium", "high", "xhigh"] },
@@ -221,17 +234,20 @@ async function getJson(url, timeoutMs = HTTP_TIMEOUT_MS, apiKey = "") {
   }
 }
 
-// ── 来源：网关 /v1/models → 国模 / Gemini / Agy-Bridge 三类 ─────────────────
+// ── 来源：网关 /v1/models → 国模 / Gemini / Agy-Bridge / AI Studio 四类 ────
 //
-// 分类判据（BP-339 定稿：组跟**通路**走，不跟模型名走）：
+// 分类判据（组跟**通路**走，不跟模型名走）：
 //   - owned_by 含 agybridge（桥接通路专属模型，网关侧用 -agy 后缀命名区分）
 //     → Agy-Bridge 组；
-//   - 其余 gemini-* / claude-*（渠道 ∈ {antigravity, aistudio}）→ Gemini 组；
+//   - owned_by 含 aistudio → AI Studio 组（官方 Gemini API key，计费用的
+//     $10/月 cloud credits，跟订阅配额是两套账，必须能分开选）；
+//   - 其余 gemini-* / claude-*（渠道 = antigravity）→ Gemini 组；
 //   - 剩下的归国模。
-// 同一个 4 代模型在两个组各有一个名字：直连=gemini-4-hydrogen（原 id），
-// 桥接=gemini-4-hydrogen-agy（网关为桥接通路单设的路由名）——选哪个组就走哪条
-// 反代，网关路由表 1:1 对应。
-const GEMINI_OWNERS = new Set(["antigravity", "aistudio"]);
+// 同一个 4 代模型在多个组各有一个名字：反重力=gemini-4-hydrogen（原 id），
+// 官方 API=gemini-4-hydrogen-api（-api 后缀）——选哪个组就走哪条反代，
+// 网关路由表 1:1 对应，花的是不同的额度池。
+const GEMINI_OWNERS = new Set(["antigravity"]);
+const AISTUDIO_OWNER = "aistudio";
 const AGYBRIDGE_OWNER = "agybridge";
 const GEMINI_ID = /^gemini-/i;
 
@@ -241,6 +257,7 @@ async function gatewayFamilies(gateway, apiKey) {
   const cn = [];
   const gemini = [];
   const agybridge = [];
+  const aistudio = [];
   // capability per model id, straight from the gateway's own declaration.
   // This is the authoritative source: the gateway builds it from the project's
   // model spec table, so whatever /v1/models says about a model IS the spec.
@@ -266,12 +283,15 @@ async function gatewayFamilies(gateway, apiKey) {
     // owned_by 是 "+" 连接的渠道清单（多渠道路由时形如 "qoder+trae+lobster"）。
     const owners = owner.split("+").map((s) => s.trim().toLowerCase());
     if (owners.includes("opencodezen")) continue; // 由 OpenCode 族单独维护
+    // aistudio 判在 gemini 之前：它有独立额度池（$10/月 API credits），
+    // 必须能被单独选中，不能混进反重力组里花订阅配额。
     if (owners.includes(AGYBRIDGE_OWNER)) agybridge.push(id);
+    else if (owners.includes(AISTUDIO_OWNER)) aistudio.push(id);
     else if (owners.some((o) => GEMINI_OWNERS.has(o)) || GEMINI_ID.test(id)) gemini.push(id);
     else cn.push(id);
   }
   const uniq = (arr) => [...new Set(arr)].sort();
-  return { cn: uniq(cn), gemini: uniq(gemini), agybridge: uniq(agybridge), capability };
+  return { cn: uniq(cn), gemini: uniq(gemini), agybridge: uniq(agybridge), aistudio: uniq(aistudio), capability };
 }
 
 // ── models.dev 元数据（尽力而为；拿不到就中性默认，绝不编造）────────────────

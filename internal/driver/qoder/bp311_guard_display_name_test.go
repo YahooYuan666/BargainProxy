@@ -54,7 +54,8 @@ func TestBP311GuardResolvesDisplayName(t *testing.T) {
 // fallback, so a realm whose listing fetch fails still routes them.
 func TestBP311StaticTableCarriesLiveModels(t *testing.T) {
 	for display, want := range map[string]string{
-		"Qwen4-Max-Preview":  "qmodel_latest",
+		"Qwen4-Max":          "qmodel_latest", // GA name, confirmed 2026-11-28
+		"Qwen4-Max-Preview":  "qmodel_latest", // retired spelling kept as alias
 		"MiniMax-M3.1-Flash": "mmodel",
 	} {
 		if got := DefaultModelMap[display]; got != want {

@@ -76,10 +76,13 @@ var outputLimits = map[string]int{
 
 	// Kimi K3: moonshotai / moonshotai-cn register 1048576; the many resellers
 	// cap at 131072. Use the vendor's own figure.
-	"kimi-k3":   1048576,
-	"kimi-k2.7": 262144,
-	"kimi-k2.6": 262144,
-	"kimi-k2.5": 262144,
+	"kimi-k3": 1048576,
+	// BP-359: the two other K3 spellings the router serves. Same vendor figure.
+	"kimi-k3-1":     1048576,
+	"kimi-k3.1-pro": 1048576,
+	"kimi-k2.7":     262144,
+	"kimi-k2.6":     262144,
+	"kimi-k2.5":     262144,
 
 	// Qwen 3.8: 131072 on alibaba / alibaba-cn (the vendor entries).
 	"qwen3.8-max":   131072,
@@ -88,15 +91,29 @@ var outputLimits = map[string]int{
 	"qwen3.6-plus":  131072,
 	"qwen3.7-max":   131072,
 	"qwen3.7-plus":  131072,
+	// BP-359: the dashed spellings modelspec declares (qwen-3.5 / -3.6-plus).
+	// Different ids from the dotted rows above, same family ceiling.
+	"qwen-3.5":      131072,
+	"qwen-3.6-plus": 131072,
 
 	// Doubao: the tier page records 128000 for the turbo entry.
 	"doubao-seed-2-1-pro":   128000,
 	"doubao-seed-2-1-turbo": 128000,
+	// BP-359: the dotted spelling and the code entry modelspec declares.
+	"doubao-seed-2.1-pro": 128000,
+	"doubao-seed-code":    131072,
 
 	// MiniMax M3: 512000 on the vendor-aligned entries (aihubmix, boundless,
 	// kenari, llmgateway, volcengine-coding-plan).
 	"minimax-m3":   512000,
 	"minimax-m2.7": 512000,
+	// BP-359: declared in modelspec as 512000 (same family), recorded here so
+	// ClampOutput can enforce it.
+	"minimax-m3.1-flash": 512000,
+
+	// BP-359: mimo rows declared in modelspec but never clamped.
+	"mimo-v2.6-flash": 131072,
+	"mimo-v2.6-pro":   131072,
 
 	// Google: Gemini's output ceiling is much higher than the CN models.
 	// The retired 3.8 band was removed together with its route (antigravity's
@@ -107,6 +124,18 @@ var outputLimits = map[string]int{
 	"gemini-3.5-flash":         65536,
 	"gemini-claude-sonnet-4-6": 64000,
 	"gemini-claude-opus-4-6":   64000,
+	// BP-359: the models that were routed but had no ceiling here, so a client
+	// asking for more than the model can emit was sent upstream unclamped. The
+	// -thinking variant is the same Claude family as the row above; the
+	// hydrogen figure is modelspec.go's own (it mirrors the Gemini 3.x Google
+	// entry); hy4 follows the CN pools' 131072.
+	"gemini-4-hydrogen":               65536,
+	"gemini-4-hydrogen-api":           65536,
+	"gemini-claude-opus-4-6-thinking": 64000,
+	"hy4":                             131072,
+	"hy4-flash":                       131072,
+	"qwen4-max":                       131072,
+	"qwen4-max-preview":               131072, // retired preview spelling; kept as alias
 
 	// Anthropic models served through the workbuddy /v1/messages lane, keyed by
 	// the bare upstream id the driver sends there (BP-285). Same family as the

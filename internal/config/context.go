@@ -40,9 +40,44 @@ var contextLengths = map[string]int{
 	// Hy4（混元4，workbuddy CN+global 2026-11-23 /v3/config）:
 	// contextWindow.defaultLength=300000，supportedLengths 300k/600k/960k，
 	// maxInputTokens=960000。网关不协商扩展长度，只发布客户端展示的 300K。
+	// BP-359: the canonical ids /v1/models publishes are hy4 / hy4-flash; the
+	// native bindings (hy4std / hy4flash / hy4flash-free) are listed too because
+	// the router asks with both and the clamping path only saw the native form.
 	"hy4std":        300000,
 	"hy4flash":      300000,
 	"hy4flash-free": 300000,
+	"hy4":           300000,
+	"hy4-flash":     300000,
+
+	// BP-359: the rows below were declared in modelspec.go (and therefore
+	// published by /v1/models) but never recorded here, so the context-sizing
+	// path could not find them. Every value is the one modelspec.go already
+	// carried for that id — this closes the gap without inventing a new figure.
+	"glm-5.3-flashx":        1000000,
+	"qwen3.8-max":           1000000,
+	"qwen3.8-flash":         1000000,
+	"qwen3.5-plus":          1000000,
+	"qwen3.6-plus":          1000000,
+	"qwen3.7-plus":          1000000,
+	"qwen3.7-max":           1000000,
+	"qwen-3.5":              1000000,
+	"qwen-3.6-plus":         1000000,
+	"mimo-v2.6-flash":       1000000,
+	"mimo-v2.6-pro":         1000000,
+	"minimax-m2.7":          1000000,
+	"minimax-m3.1-flash":    1000000,
+	"deepseek-flash":        1000000,
+	"doubao-seed-2.1-pro":   256000,
+	"doubao-seed-code":      256000,
+	"doubao-seed-2-1-pro":   256000,
+	"doubao-seed-2-1-turbo": 256000,
+	"kimi-k3-1":             1048576,
+	"kimi-k3.1-pro":         1048576,
+
+	"qwen4-max":             1000000,
+	"qwen4-max-preview":     1000000, // retired preview spelling; kept as alias
+	"gemini-4-hydrogen":     1048576,
+	"gemini-4-hydrogen-api": 1048576,
 }
 
 // ContextLength returns the advertised context window (in tokens) for a model
