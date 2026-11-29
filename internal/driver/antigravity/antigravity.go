@@ -858,6 +858,12 @@ const antigravityUA = "antigravity/2.8.1 windows/amd64"
 // gemini-4-argon-* must come from the CLI fingerprint, not the IDE one.
 const argonCLIUA = "antigravity/cli/1.4.2 darwin/arm64"
 
+// minClaudeThinkingBudget (BP-372, CLIProxyAPI b11aacdd2b) is the smallest
+// thinking budget Claude's backend accepts; anything squeezed below it means
+// the caller asked for thinking they cannot have, and the whole
+// thinkingConfig is dropped rather than sent invalid.
+const minClaudeThinkingBudget = 1024
+
 // antigravityHubUA is the hub-family identity (BP-338): the upstream gates
 // Gemini 4 models to clients at or above version 2.23.0 (CLIProxyAPI
 // antigravity_version.go), and our 2.8.1 chat identity gets a bare 404
@@ -1523,7 +1529,21 @@ func buildRequestWithEnvelope(project, upstreamModel string, req *ir.ChatRequest
 			// what arrives here (BP-113: the display form gemini-claude-*
 			// became claude-* before the payload was assembled).
 			if req.Thinking.BudgetTokens > 0 {
-				thinking["thinkingBudget"] = req.Thinking.BudgetTokens
+				// BP-372 (CLIProxyAPI b11aacdd2b): thinking and output share
+				// one pipe, so the budget must sit BELOW the output cap; and
+				// Claude rejects a budget under 1024 outright. A budget
+				// squeezed below the floor means the caller asked for
+				// thinking they cannot have — drop the whole thinkingConfig
+				// rather than send an invalid one.
+				budget := req.Thinking.BudgetTokens
+				if req.MaxTokens > 0 && budget >= req.MaxTokens {
+					budget = req.MaxTokens - 1
+				}
+				if budget < minClaudeThinkingBudget {
+					thinking = nil
+				} else {
+					thinking["thinkingBudget"] = budget
+				}
 			} else if req.Thinking.Level != "" {
 				thinking["thinkingLevel"] = strings.ToUpper(req.Thinking.Level)
 			}
@@ -1539,7 +1559,9 @@ func buildRequestWithEnvelope(project, upstreamModel string, req *ir.ChatRequest
 				thinking["thinkingLevel"] = strings.ToUpper(level)
 			}
 		}
-		genConfig["thinkingConfig"] = thinking
+		if thinking != nil {
+			genConfig["thinkingConfig"] = thinking
+		}
 	} else if req.RequestedEffort != "" {
 		genConfig["thinkingConfig"] = map[string]any{
 			"thinkingLevel":   strings.ToUpper(req.RequestedEffort),
@@ -2055,10 +2077,9 @@ func parseDelay(v string) time.Duration {
 }
 
 func truncate(b []byte, n int) string {
-	if len(b) <= n {
-		return string(b)
-	}
-	return string(b[:n]) + "…"
+	// BP-373: delegate to the rune-safe cutter — upstream bodies are
+	// often Chinese and a byte cut mid-rune serializes as U+FFFD.
+	return uperr.Truncate(string(b), n)
 }
 
 func randHex(n int) string {

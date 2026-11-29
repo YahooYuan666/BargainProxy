@@ -112,6 +112,15 @@ type Refresher interface {
 	Refresh(ctx context.Context, acc *model.Account) error
 }
 
+// DailyRefresher (BP-366, misakano #296) is a Refresher that can be forced:
+// the task layer runs it once a day so a refresh session the upstream wiped
+// is discovered while the access token still answers, instead of at the
+// access token's death — zero reaction time.
+type DailyRefresher interface {
+	Refresher
+	RefreshNow(ctx context.Context, acc *model.Account) error
+}
+
 // LoginFlows describes interactive login support for the panel.
 type LoginFlows struct {
 	// SupportsDeviceFlow: panel can start a device/OAuth flow.

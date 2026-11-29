@@ -115,10 +115,8 @@ func (d *Driver) classify(err error, acc *model.Account) error {
 }
 
 func truncateStr(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n]
+	// BP-373: rune-safe; see uperr.Truncate.
+	return uperr.Truncate(s, n)
 }
 
 // approxTokens gives the response accounting a body estimate. ACP carries no

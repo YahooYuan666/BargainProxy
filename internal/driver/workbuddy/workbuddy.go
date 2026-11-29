@@ -1001,8 +1001,15 @@ func (d *Driver) parseStream(ctx context.Context, r io.Reader, call driver.ChatC
 		var chunk struct {
 			Choices []struct {
 				Delta struct {
-					Content          string `json:"content"`
+					Content string `json:"content"`
+					// ReasoningText/Reasoning are the vendor variants of the
+					// thinking stream (BP-373, magpie 2aea68921b): a field
+					// name the parser misses loses the whole thinking stream
+					// and reads as a zero-output turn. Only one key is ever
+					// set on a delta.
 					ReasoningContent string `json:"reasoning_content"`
+					ReasoningText    string `json:"reasoning_text"`
+					Reasoning        string `json:"reasoning"`
 					ToolCalls        []struct {
 						Index    int    `json:"index"`
 						ID       string `json:"id"`
@@ -1029,9 +1036,9 @@ func (d *Driver) parseStream(ctx context.Context, r io.Reader, call driver.ChatC
 			continue
 		}
 		for _, ch := range chunk.Choices {
-			if ch.Delta.ReasoningContent != "" {
-				thinkBuf.WriteString(ch.Delta.ReasoningContent)
-				if err := emit(ir.StreamEvent{Kind: ir.EvThinking, Delta: ch.Delta.ReasoningContent}); err != nil {
+			if think := streamx.ThinkingDelta(ch.Delta.ReasoningContent, ch.Delta.ReasoningText, ch.Delta.Reasoning); think != "" {
+				thinkBuf.WriteString(think)
+				if err := emit(ir.StreamEvent{Kind: ir.EvThinking, Delta: think}); err != nil {
 					return nil, err
 				}
 			}

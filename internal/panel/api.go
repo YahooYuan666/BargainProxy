@@ -81,7 +81,13 @@ type accountView struct {
 	// account is out and when it returns (2026-10-22).
 	CooldownReason string                `json:"cooldown_reason,omitempty"`
 	CooldownBy     string                `json:"cooldown_by,omitempty"`
-	ModelCool      []modelCoolView       `json:"model_cooldowns,omitempty"`
+	// RenewDead (BP-366, misakano #296): the refresh session is dead while
+	// the access token still answers. The panel pairs it with the AT
+	// countdown so a human knows when this account stops for good without a
+	// re-login — the BP-145 state was previously invisible.
+	RenewDead     bool   `json:"renew_dead,omitempty"`
+	AccessExpires string `json:"access_expires,omitempty"`
+	ModelCool     []modelCoolView `json:"model_cooldowns,omitempty"`
 	Credits        *model.Credits        `json:"credits,omitempty"`
 	Windows        map[string]windowView `json:"windows,omitempty"`
 	LastUsed       string                `json:"last_used,omitempty"`
@@ -143,6 +149,14 @@ func (p *Panel) handleState(w http.ResponseWriter, r *http.Request) {
 				v.CooldownEnd = a.AccountCooldownUntil.Format(time.RFC3339)
 				v.CooldownReason = a.AccountCooldownReason
 				v.CooldownBy = a.AccountCooldownBy
+			}
+			// BP-366: surface the refresh-dead state with the access token's
+			// own expiry — "still serving, cannot renew, stops at <when>".
+			if a.RenewDead {
+				v.RenewDead = true
+				if !a.AccessExpiresAt.IsZero() {
+					v.AccessExpires = a.AccessExpiresAt.Format(time.RFC3339)
+				}
 			}
 			if len(a.ModelCooldowns) > 0 {
 				now := time.Now()

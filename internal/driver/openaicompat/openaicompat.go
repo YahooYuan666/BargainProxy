@@ -297,8 +297,15 @@ func parseSSE(ctx context.Context, r io.Reader, call driver.ChatCall, emit drive
 		var chunk struct {
 			Choices []struct {
 				Delta struct {
-					Content          string `json:"content"`
+					Content string `json:"content"`
+					// ReasoningContent is the common thinking field;
+					// ReasoningText/Reasoning are the vendor variants (BP-373,
+					// magpie 2aea68921b: a field name the parser misses loses
+					// the whole thinking stream, and the zero-output guard
+					// reads the turn as an empty reply).
 					ReasoningContent string `json:"reasoning_content"`
+					ReasoningText    string `json:"reasoning_text"`
+					Reasoning        string `json:"reasoning"`
 					ToolCalls        []struct {
 						Index    int    `json:"index"`
 						ID       string `json:"id"`
@@ -328,9 +335,21 @@ func parseSSE(ctx context.Context, r io.Reader, call driver.ChatCall, emit drive
 			continue
 		}
 		for _, ch := range chunk.Choices {
-			if ch.Delta.ReasoningContent != "" {
-				thinkBuf.WriteString(ch.Delta.ReasoningContent)
-				if err := emit(ir.StreamEvent{Kind: ir.EvThinking, Delta: ch.Delta.ReasoningContent}); err != nil {
+			// BP-373: the thinking stream may arrive under any of the three
+			// vendor keys; only one of them is ever set on a delta.
+			if think := ch.Delta.ReasoningContent; think != "" {
+				thinkBuf.WriteString(think)
+				if err := emit(ir.StreamEvent{Kind: ir.EvThinking, Delta: think}); err != nil {
+					return nil, err
+				}
+			} else if think := ch.Delta.ReasoningText; think != "" {
+				thinkBuf.WriteString(think)
+				if err := emit(ir.StreamEvent{Kind: ir.EvThinking, Delta: think}); err != nil {
+					return nil, err
+				}
+			} else if think := ch.Delta.Reasoning; think != "" {
+				thinkBuf.WriteString(think)
+				if err := emit(ir.StreamEvent{Kind: ir.EvThinking, Delta: think}); err != nil {
 					return nil, err
 				}
 			}

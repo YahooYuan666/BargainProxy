@@ -1656,8 +1656,17 @@ func (g *Gateway) executeBinding(ctx context.Context, binding router.Binding, re
 			streamErr = uperr.New(uperr.ClassEmptyReply, 0,
 				"%s: the turn ended cleanly with no output at all (no text, no reasoning, no tool call) — the upstream answered nothing",
 				binding.Channel)
-			log.Printf("gateway: %s account %s (%s) produced an EMPTY reply (stop=%q, max_tokens=%d) — treating as a failed leg so the cascade can try elsewhere",
-				binding.Channel, lease.Account.ID, lease.Account.Nickname, stopOf(resp), req.MaxTokens)
+			// BP-373 (magpie b099c830 + misakano 6fe24e3a1e): carry the usage
+			// so a billing black hole (tokens consumed, nothing out) reads
+			// apart from a dead stream — tok≈think means the body was cut
+			// mid-answer; tok≫think with no text is a true empty turn.
+			var u ir.Usage
+			if resp != nil {
+				u = resp.Usage
+			}
+			log.Printf("gateway: %s account %s (%s) produced an EMPTY reply (stop=%q, max_tokens=%d, usage in=%d out=%d think=%d) — treating as a failed leg so the cascade can try elsewhere",
+				binding.Channel, lease.Account.ID, lease.Account.Nickname, stopOf(resp), req.MaxTokens,
+				u.InputTokens, u.OutputTokens, u.ReasoningTokens)
 		}
 		// BP-295: release the held terminal — exactly one, carrying the FINAL
 		// stop reason (a continuation may have turned length into end).

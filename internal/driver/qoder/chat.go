@@ -50,6 +50,14 @@ type modelConfig struct {
 }
 
 type business struct {
+	// Product/Version/Type are what the official desktop app (0.5.20, worker
+	// runtime 1.1.96-hotfix.8) says of every chat request (BP-362, plugins
+	// 0.2.75 cbd075ff26): product "app", type "agent", version = the
+	// cosy-version. They ship with the app's body; the 1.1.69→1.1.96
+	// alignment carries them too.
+	Product string `json:"product"`
+	Version string `json:"version"`
+	Type    string `json:"type"`
 	ID      string `json:"id"`
 	Name    string `json:"name"`
 	BeginAt any    `json:"begin_at"`
@@ -73,6 +81,10 @@ type chatRequestBody struct {
 	ChatRecordID      string          `json:"chat_record_id"`
 	Stream            bool            `json:"stream"`
 	ChatTask          string          `json:"chat_task"`
+	// IsReply/IsRetry are the 0.5.20 app's own body fields (BP-362, APP_CHAT):
+	// is_reply true, is_retry false, whatever the prompt.
+	IsReply           bool            `json:"is_reply"`
+	IsRetry           bool            `json:"is_retry"`
 	ChatContext       chatContext     `json:"chat_context"`
 	SessionID         string          `json:"session_id"`
 	Source            int             `json:"source"`
@@ -102,13 +114,16 @@ func newRequestBody() *chatRequestBody {
 		},
 		Source:         1,
 		Version:        "3",
-		AliyunUserType: "personal_standard",
+		// BP-362: the 0.5.20 app says aliyun_user_type "" (APP_CHAT) — the old
+		// "personal_standard" was the 0.4.x shape.
+		AliyunUserType: "",
 		SessionType:    "qodercli",
 		AgentID:        "agent_common",
 		TaskID:         "common",
 		ModelConfig:    modelConfig{Key: "lite", IsVL: false, IsReasoning: false, Source: "system"},
 		Messages:       []qoderMessage{},
-		Business:       business{Name: "hi"},
+		IsReply:        true,
+		Business:       business{Name: "hi", Product: "app", Version: cosyVersion, Type: "agent"},
 	}
 }
 

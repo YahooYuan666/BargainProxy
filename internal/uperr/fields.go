@@ -3,6 +3,7 @@ package uperr
 import (
 	"encoding/json"
 	"strings"
+	"unicode/utf8"
 )
 
 // WithFields keeps only machine-readable error fields, never an upstream body.
@@ -43,4 +44,21 @@ func WithFields(err *Error, body []byte) *Error {
 		err.UpstreamParam = doc.Error.Param
 	}
 	return err
+}
+
+// Truncate cuts s to at most n BYTES without splitting a rune (BP-373,
+// misakano fba9e147e6): upstream bodies are often Chinese, and a byte cut in
+// the middle of a multi-byte character turns the tail into U+FFFD once the
+// text reaches a JSON serializer. The result is always valid UTF-8, never
+// longer than n bytes plus the ellipsis. Test discipline from the same
+// upstream: assert "the cut text is valid UTF-8", not a character count.
+func Truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	end := n
+	for end > 0 && !utf8.ValidString(s[:end]) {
+		end--
+	}
+	return s[:end] + "…"
 }

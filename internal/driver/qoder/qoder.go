@@ -45,6 +45,15 @@ import (
 const (
 	busyCode = "10605"
 
+	// cosyVersion is the desktop app's worker-runtime version the gateway
+	// speaks as, on the Cosy envelope (cosy-version) and in business.version.
+	// BP-362 (plugins 0.2.75 cbd075ff26): Qoder CN updated and 1.1.69 — app
+	// 0.4.8's runtime — now queues EVERY request of an account into the 10605
+	// p2 line and never releases it, while the official app 0.5.20 (whose
+	// runtime-info.json names 1.1.96-hotfix.8) answers the same account at
+	// once. Raise it when the app moves, not when the CLI does.
+	cosyVersion = "1.1.96-hotfix.8"
+
 	// callCountCode is the nested subCode of Qoder's tool-call-quota wall
 	// (BP-223; Zhengyuuuui/qoder2api 8d49aa6e): queued answers join the 10605
 	// wait-and-repoll family, spent answers are a per-model hold — never the
@@ -709,6 +718,15 @@ func (d *Driver) streamLineError(line string) error {
 	if env.StatusCodeValue >= 400 || busy || strings.Contains(env.Body, `"success":false`) {
 		status := env.StatusCodeValue
 		if busy {
+			// BP-362: the disguised refusal — serviceAvailable:false with an
+			// explicit queueCount 0 — is a wall wearing a queue (qoder2api-hub
+			// c3bb164d01's single-variable A/B: waiting never releases it).
+			// Fail the request instead of holding the connection for the
+			// queue's whole budget.
+			if queueRefusesService(env.Body) {
+				return uperr.New(uperr.ClassBadRequest, 200,
+					"qoder: upstream refused this request with a serviceAvailable:false queue envelope (queueCount 0): %s", clip(env.Body, 200))
+			}
 			return uperr.New(uperr.ClassSoftRate, 429, "qoder: gateway busy (10605): %s", clip(env.Body, 200))
 		}
 		return classifyQoder(status, env.Body)
@@ -1284,7 +1302,7 @@ func applyDesktopHeaders(h http.Header, desktop bool) {
 		return
 	}
 	h.Set("cosy-clienttype", "10")
-	h.Set("cosy-version", "1.1.69")
+	h.Set("cosy-version", cosyVersion)
 	h.Set("user-agent", "undici")
 	h.Set("cosy-scene", "app")
 	h.Set("cosy-business-product", "app")
@@ -2185,6 +2203,39 @@ func qoderBodyCode(body string) string {
 // qoderNestedDoc unwraps the 403 envelope's nested message JSON (a raw object
 // or a JSON-escaped string) and returns the fields both nested-refusal
 // classifiers read. Shared by qoderNestedPermission and qoderNestedCallCount.
+// queueRefusesService (BP-362, qoder2api-hub c3bb164d01's single-variable
+// A/B) reports whether a 10605 queue signal is the disguised refusal:
+// serviceAvailable:false with an explicit queueCount 0. The A/B held every
+// variable but a literal brand sentence and this exact shape never released —
+// waiting out the queue budget only holds the client's connection. Absent
+// fields do not refuse: only the observed refusal shape does.
+func queueRefusesService(body string) bool {
+	inner := extractJSONObject(body)
+	// Two shapes reach the classifier: the chat envelope whose message field
+	// IS the nested doc (string-wrapped or not), and the bare nested doc.
+	var env struct {
+		Message json.RawMessage `json:"message"`
+	}
+	if json.Unmarshal([]byte(inner), &env) == nil && len(env.Message) > 0 {
+		inner = string(env.Message)
+		if trimmed := strings.TrimSpace(inner); strings.HasPrefix(trimmed, `"`) {
+			var s string
+			if json.Unmarshal([]byte(trimmed), &s) == nil {
+				inner = s
+			}
+		}
+	}
+	var doc struct {
+		ServiceAvailable *bool `json:"serviceAvailable"`
+		QueueCount       *int  `json:"queueCount"`
+	}
+	if json.Unmarshal([]byte(inner), &doc) != nil {
+		return false
+	}
+	return doc.ServiceAvailable != nil && !*doc.ServiceAvailable &&
+		doc.QueueCount != nil && *doc.QueueCount == 0
+}
+
 func qoderNestedDoc(body string) (subCode string, isQueued, serviceAvailable bool, retryAfter any, ok bool) {
 	var env struct {
 		Message json.RawMessage `json:"message"`
@@ -2383,6 +2434,12 @@ func classifyQoder(status int, body string) *uperr.Error {
 		return e
 	}
 	if strings.Contains(body, busyCode) || status == http.StatusTooManyRequests {
+		// BP-362: the 10605-carrying body may be the disguised refusal rather
+		// than a queue — fail it request-scoped instead of engaging the wait.
+		if strings.Contains(body, busyCode) && queueRefusesService(body) {
+			return uperr.New(uperr.ClassBadRequest, status,
+				"qoder: upstream refused this request with a serviceAvailable:false queue envelope (queueCount 0): %s", text)
+		}
 		return uperr.New(uperr.ClassSoftRate, status, "qoder: %s", text)
 	}
 	// The business code inside the body decides before the HTTP status does.

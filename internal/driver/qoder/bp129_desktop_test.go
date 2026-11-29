@@ -20,7 +20,7 @@ func TestApplyDesktopHeaders(t *testing.T) {
 	applyDesktopHeaders(h, true)
 	for k, want := range map[string]string{
 		"cosy-clienttype":       "10",
-		"cosy-version":          "1.1.69",
+		"cosy-version":          cosyVersion, // BP-362: the app 0.5.20 runtime, not the pinned 1.1.69
 		"user-agent":            "undici",
 		"cosy-scene":            "app",
 		"cosy-business-product": "app",

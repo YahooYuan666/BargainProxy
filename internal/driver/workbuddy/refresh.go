@@ -111,6 +111,10 @@ func (d *Driver) refresh(ctx context.Context, acc *model.Account, force bool) er
 	go func() {
 		rpcCtx, cancel := context.WithTimeout(context.Background(), httpx.RPCTimeout())
 		defer cancel()
+		// BP-373: snapshot the pair BEFORE refreshOnce mutates creds in
+		// place — comparing against the mutated struct would always read
+		// "changed" (or always "same"), never the upstream's answer.
+		oldAccess, oldRefresh := creds.AccessToken, creds.RefreshToken
 		updated, err := d.refreshOnce(rpcCtx, creds)
 		// BP-145: a dead REFRESH token is not a dead ACCOUNT. Upstream
 		// sometimes answers 12153 "Session doesn't have required client" to
@@ -130,17 +134,57 @@ func (d *Driver) refresh(ctx context.Context, acc *model.Account, force bool) er
 		// would tell the caller the renewal succeeded when nothing is known,
 		// and hide the outage from the refresh task (BP-76: a failure must
 		// never be cached as a success).
+		deadKept := false
 		if err != nil && isCredentialRejection(err) && creds.accessTokenUsable(time.Now()) {
 			log.Printf("workbuddy: token refresh refused (%v) but the access token is still valid — keeping the account in service", err)
 			updated, err = acc.Credentials(), nil
+			// BP-366 (misakano #296): surface the death. The account keeps
+			// serving (BP-145), but silently — the panel had no way to see
+			// "this account stops for good at <AT expiry>" until it stopped.
+			acc.RenewDead = true
+			acc.RenewDeadAt = time.Now()
+			acc.AccessExpiresAt = time.Unix(creds.ExpiresAt, 0)
+			deadKept = true
+		} else if err == nil && updated != nil {
+			// BP-366: a SUCCESSFUL refresh restores the session — clear the
+			// marker. Only here: the BP-145 branch above ALSO arrives as a
+			// nil error with the old credentials, and clearing there would
+			// erase the death it just recorded.
+			if nu, perr := ParseCreds(updated); perr == nil {
+				acc.RenewDead = false
+				acc.AccessExpiresAt = time.Unix(nu.ExpiresAt, 0)
+			}
 		}
 		d.refreshMu.Lock()
-		f.creds, f.err, f.finished = updated, err, time.Now()
-		if err == nil && updated != nil {
-			acc.SetCredentials(updated)
-		} else {
+		switch {
+		case err != nil || updated == nil:
 			delete(d.refreshes, key)
+		case deadKept:
+			// BP-366: the BP-145 keep-serving path. Credentials are the old
+			// ones by design; the RenewDead marker just recorded is what the
+			// caller and the panel need. Nothing to persist.
+		default:
+			// BP-373 (plugins cbc38b030 / c3c4b330cc): a refresh that answers
+			// the SAME tokens must not touch the store — one pointless write
+			// per round makes every credential reader re-read and every panel
+			// subscriber re-render for nothing. Upstream compares the token
+			// pair (access + refresh), not the expiry: a re-issued expiry
+			// drifts by seconds and is not a change worth broadcasting.
+			if nu, perr := ParseCreds(updated); perr == nil &&
+				nu.AccessToken == oldAccess &&
+				nu.RefreshToken == oldRefresh {
+				// Keep the ORIGINAL bytes, not a re-marshal: awaitRefresh
+				// compares byte-for-byte and would re-SetCredentials (dirty)
+				// on a mere field-order/whitespace difference.
+				updated = acc.Credentials()
+			} else {
+				acc.SetCredentials(updated)
+			}
 		}
+		// f.creds is read by awaitRefresh (byte compare) and by the cached-
+		// flight branch above — publish the FINAL decision, not the raw
+		// re-marshal that the same-token branch just discarded.
+		f.creds, f.err, f.finished = updated, err, time.Now()
 		close(f.done)
 		d.refreshMu.Unlock()
 	}()

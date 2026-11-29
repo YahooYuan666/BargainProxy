@@ -355,10 +355,8 @@ func orElse(vals ...string) string {
 }
 
 func truncate(b []byte, n int) string {
-	if len(b) <= n {
-		return string(b)
-	}
-	return string(b[:n]) + "…"
+	// BP-373: rune-safe; see uperr.Truncate.
+	return uperr.Truncate(string(b), n)
 }
 
 // Models returns the channel's model list. The public pricing catalog needs no

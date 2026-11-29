@@ -774,8 +774,12 @@ func parseSSE(ctx context.Context, r io.Reader, call driver.ChatCall, emit drive
 		var chunk struct {
 			Choices []struct {
 				Delta struct {
-					Content          string `json:"content"`
+					Content string `json:"content"`
+					// ReasoningText/Reasoning: vendor variants of the thinking
+					// stream (BP-373, magpie 2aea68921b).
 					ReasoningContent string `json:"reasoning_content"`
+					ReasoningText    string `json:"reasoning_text"`
+					Reasoning        string `json:"reasoning"`
 				} `json:"delta"`
 				FinishReason string `json:"finish_reason"`
 			} `json:"choices"`
@@ -789,9 +793,9 @@ func parseSSE(ctx context.Context, r io.Reader, call driver.ChatCall, emit drive
 			return nil
 		}
 		for _, ch := range chunk.Choices {
-			if ch.Delta.ReasoningContent != "" {
-				thinkBuf.WriteString(ch.Delta.ReasoningContent)
-				if err := emit(ir.StreamEvent{Kind: ir.EvThinking, Delta: ch.Delta.ReasoningContent}); err != nil {
+			if think := streamx.ThinkingDelta(ch.Delta.ReasoningContent, ch.Delta.ReasoningText, ch.Delta.Reasoning); think != "" {
+				thinkBuf.WriteString(think)
+				if err := emit(ir.StreamEvent{Kind: ir.EvThinking, Delta: think}); err != nil {
 					return err
 				}
 			}

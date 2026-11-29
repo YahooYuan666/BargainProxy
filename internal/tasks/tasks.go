@@ -1844,7 +1844,19 @@ func (s *Scheduler) refreshTokens(ctx context.Context) (string, error) {
 			if acc.Disabled && !s.includeDisabledNow() {
 				continue
 			}
-			if err := refresher.Refresh(ctx, acc); err != nil {
+			// BP-366: once a DAY the refresh runs forced (workbuddy — the
+			// finding's channel), so a wiped refresh session is discovered
+			// while the access token still answers chat. The regular refresh
+			// only fires within 10 minutes of expiry, which finds a dead RT
+			// at AT death: zero reaction time for a re-login.
+			refreshFn := refresher.Refresh
+			if ch == model.ChannelWorkBuddy {
+				if daily, ok := refresher.(driver.DailyRefresher); ok && time.Since(acc.LastForcedRefresh) >= 24*time.Hour {
+					acc.LastForcedRefresh = time.Now()
+					refreshFn = daily.RefreshNow
+				}
+			}
+			if err := refreshFn(ctx, acc); err != nil {
 				failed++
 				if firstErr == nil {
 					firstErr = err

@@ -1478,7 +1478,16 @@ func (p *Pool) ApplyResult(a *model.Account, model string, upstreamErr *uperr.Er
 		// fails identically, so charging them one at a time just walks the pool
 		// through an 80s backoff loop that can never succeed. Park the CHANNEL
 		// briefly and leave the accounts untouched (BP-99).
-		if d := p.params.EdgeBlockPause; d > 0 {
+		d := p.params.EdgeBlockPause
+		// BP-373 (sub2api a55adce0aa): a dead proxy CREDENTIAL is worth
+		// parking longer than a reachable-but-refused host — the default
+		// pause re-dials a dead subscription every minute, each attempt an
+		// honest-but-useless failure. Only the proxy-auth words tier up;
+		// DNS/refusal stay at the short pause a network blip recovers from.
+		if d > 0 && isProxyAuthPause(strings.ToLower(upstreamErr.Message)) {
+			d *= 10
+		}
+		if d > 0 {
 			p.markChannelBusyLocked(a.Channel, model, now.Add(d))
 		}
 		return
@@ -2431,4 +2440,15 @@ func minFloat(a, b float64) float64 {
 		return a
 	}
 	return b
+}
+
+// isProxyAuthPause (BP-373, sub2api a55adce0aa): the proxy-auth words that
+// tier the transport-dead channel pause up. A dead proxy credential does not
+// recover in a minute — the default pause would re-dial it every minute, each
+// attempt an honest-but-useless failure — while a refused host after a
+// network blip recovers on the short pause.
+func isProxyAuthPause(lower string) bool {
+	return strings.Contains(lower, "proxy authentication required") ||
+		strings.Contains(lower, "proxyconnect") ||
+		strings.Contains(lower, "authentication failed")
 }

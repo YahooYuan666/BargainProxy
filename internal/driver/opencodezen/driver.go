@@ -741,10 +741,8 @@ func classifyHTTP(status int, body []byte) *uperr.Error {
 }
 
 func truncate(b []byte, n int) string {
-	if len(b) > n {
-		return string(b[:n]) + "…"
-	}
-	return string(b)
+	// BP-373: rune-safe; see uperr.Truncate.
+	return uperr.Truncate(string(b), n)
 }
 
 // --- Responses lane (/v1/responses) -----------------------------------------

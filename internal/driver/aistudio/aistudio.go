@@ -102,6 +102,11 @@ type reqFuncResp struct {
 	Response map[string]any `json:"response"`
 }
 
+// skipThoughtSignatureValidator (BP-365) is Gemini's documented sentinel for a
+// replayed functionCall whose real signature the caller cannot preserve — the
+// same constant the antigravity driver's retry path uses.
+const skipThoughtSignatureValidator = "skip_thought_signature_validator"
+
 type reqPart struct {
 	Text             string       `json:"text,omitempty"`
 	Thought          bool         `json:"thought,omitempty"`
@@ -172,7 +177,21 @@ func buildContents(req *ir.ChatRequest) (contents []reqContent, sysParts []reqPa
 				// BP-356 (CLIProxyAPI c975104f/f7137853): a non-object or
 				// truncated argument body used to become {} — every argument
 				// lost with no trace. ArgsAsObject wraps it as {"params": …}.
-				parts = append(parts, reqPart{FunctionCall: &reqFuncCall{Name: tc.Name, Args: ir.ArgsAsObject(tc.Arguments)}})
+				//
+				// BP-365 (sub2api cd3a998434): the validator on this plane
+				// rejects a replayed functionCall with no thought signature —
+				// 400 "Function call is missing a thought_signature in
+				// functionCall parts". An OpenAI-face client has nowhere to
+				// keep one, so every replayed call carries the documented
+				// sentinel, the same value the antigravity plane's own
+				// replay path uses. A real signature cannot be preserved
+				// here (the client never saw it), and the LiteLLM
+				// "__thought__<sig>" call-id suffix belongs to a different
+				// Google backend — AI Studio rejects it as corrupted.
+				parts = append(parts, reqPart{
+					FunctionCall:     &reqFuncCall{Name: tc.Name, Args: ir.ArgsAsObject(tc.Arguments)},
+					ThoughtSignature: skipThoughtSignatureValidator,
+				})
 			}
 			if len(parts) > 0 {
 				contents = append(contents, reqContent{Role: "model", Parts: parts})

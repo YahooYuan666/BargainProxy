@@ -75,6 +75,14 @@ func cleanGeminiSchemaMap(in map[string]any) map[string]any {
 				strs := make([]any, 0, len(arr))
 				for _, e := range arr {
 					if s, ok := e.(string); ok {
+						// BP-369 (CLIProxyAPI 54ed2ba201): Google's validator
+						// rejects empty and whitespace-only members with
+						// "enum[N]: cannot be empty" — strip them; a list
+						// emptied out by the strip is dropped by the len
+						// check below, like any non-string enum was.
+						if strings.TrimSpace(s) == "" {
+							continue
+						}
 						strs = append(strs, s)
 					}
 				}

@@ -392,10 +392,14 @@ func (s *Server) handleGeminiGenerate(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
 		// BP-327: status committed by the first real write — see streamChat.
-		// BP-142: Gemini's SSE framing is comment-tolerant; it has no
-		// keepalive event of its own, so comments only (magpie sends nothing
-		// for Gemini for the same reason).
-		lw, ka := newStreamKeepalive(w, "")
+		// BP-364 (CLIProxyAPI 173baf1de4 + sub2api ca236afc8c): the Gemini
+		// face's keepalive is client-dependent — genai-Go/python-genai reject
+		// comment lines (empty frames only), and js-genai < 1.32 (Gemini CLI)
+		// wedges on ANY frame, so it gets silence. The BP-142
+		// "comment-tolerant" assumption was wrong for Google's own SDKs:
+		// Google's API never sends comments, so no client is tested for them.
+		idleFrame, suppress := geminiKeepalivePolicy(r.Header.Get("User-Agent"), r.Header.Get("X-Goog-Api-Client"))
+		lw, ka := newStreamKeepaliveFace(w, "", idleFrame, suppress)
 		defer ka.Stop()
 		sw := geminiv1.NewStreamWriter(lw, lw, req.Model, req.Thinking != nil && req.Thinking.Include)
 		first := true

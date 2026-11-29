@@ -2086,8 +2086,12 @@ func parseSSE(ctx context.Context, r io.Reader, call driver.ChatCall, emit drive
 		var chunk struct {
 			Choices []struct {
 				Delta struct {
-					Content          string `json:"content"`
+					Content string `json:"content"`
+					// ReasoningText/Reasoning: vendor variants of the thinking
+					// stream (BP-373, magpie 2aea68921b).
 					ReasoningContent string `json:"reasoning_content"`
+					ReasoningText    string `json:"reasoning_text"`
+					Reasoning        string `json:"reasoning"`
 					ToolCalls        []struct {
 						Index    int    `json:"index"`
 						ID       string `json:"id"`
@@ -2111,9 +2115,9 @@ func parseSSE(ctx context.Context, r io.Reader, call driver.ChatCall, emit drive
 			continue
 		}
 		for _, ch := range chunk.Choices {
-			if ch.Delta.ReasoningContent != "" {
-				thinkBuf.WriteString(ch.Delta.ReasoningContent)
-				if err := emit(ir.StreamEvent{Kind: ir.EvThinking, Delta: ch.Delta.ReasoningContent}); err != nil {
+			if think := streamx.ThinkingDelta(ch.Delta.ReasoningContent, ch.Delta.ReasoningText, ch.Delta.Reasoning); think != "" {
+				thinkBuf.WriteString(think)
+				if err := emit(ir.StreamEvent{Kind: ir.EvThinking, Delta: think}); err != nil {
 					return nil, err
 				}
 			}
@@ -2252,16 +2256,31 @@ func detectFrameError(payload string) *uperr.Error {
 	return classifyHTTP(status, []byte(payload))
 }
 
+// hardMarkers are the ACCOUNT-level balance/credits surfaces (BP-368 split):
+// the points wallet and payment wording, which is every model's problem —
+// scoping these to one route would keep the other routes hammering an empty
+// account (BP-100).
 var hardMarkers = []string{
 	"insufficient credit", "no credit", "credit exhausted", "out of credit",
-	"quota exceeded", "quota exhaust", "payment required", "not enough credit",
-	"insufficient balance", "balance not enough", "limit reached", "usage limit",
-	"余额不足", "额度不足", "积分不足", "积分用完", "额度用尽", "没有积分", "配额不足",
-	// 810000 is how the gateway says "this model's free allowance is used up".
-	// It arrives as a business code rather than as wording, and its absence
-	// from this list used to push the answer into the generic bucket, where the
-	// account was charged a failure for a quota wall every account hits
-	// (BP-100; evidence: 2642086672/autoclaw-oneclick assets/server_2x.mjs).
+	"payment required", "not enough credit",
+	"insufficient balance", "balance not enough",
+	"余额不足", "积分不足", "积分用完", "没有积分",
+}
+
+// freeAllowanceMarkers name the per-model free allowance being spent — the
+// same wall the 810000 code carries, without the code envelope. The official
+// refusal TEMPLATE names a model that was not asked for (asking for Flash,
+// the template says 「GLM5.3 免费额度已用完」 — plugins/autoclaw 0.2.26
+// e98df8e23b), so only the REQUESTED model is a trustworthy attribution:
+// classifyHTTPFor files it there, and a sibling model's 200 clears it.
+// 810000 itself arrives as a business code rather than as wording; its old
+// absence from any marker list used to push codeless bodies into the generic
+// bucket, where the account was charged a failure for a quota wall every
+// account hits (BP-100; evidence: 2642086672/autoclaw-oneclick
+// assets/server_2x.mjs).
+var freeAllowanceMarkers = []string{
+	"quota exceeded", "quota exhaust", "limit reached", "usage limit",
+	"额度用尽", "额度不足", "配额不足", "免费额度",
 	"810000",
 }
 
@@ -2399,6 +2418,12 @@ func classifyHTTPFor(status int, body []byte, model string) *uperr.Error {
 	// model's problem — scoping that to one route would keep the other routes
 	// hammering an empty account (BP-100).
 	if e != nil && e.Model == "" && model != "" && e.Code != "" && quotaCodes[e.Code] {
+		// BP-368 (plugins/autoclaw 0.2.26 e98df8e23b): this rule now also
+		// files the free-allowance wall's WORDING shape — classify tags it
+		// code 810000 (the per-model allowance wall the template voices) so
+		// the requested model, never the account and never the text's model,
+		// takes the hold. A balance error carries no tag and stays
+		// account-wide, per BP-100.
 		e.Model = model
 	}
 	// BP-241: a transient throttle is per route too. busyCodes ("自忙"/并发
@@ -2468,6 +2493,21 @@ func classify(status int, code, text, lower string) *uperr.Error {
 		// A transient throttle: retry in a moment, no allowance consumed.
 		e := uperr.New(uperr.ClassSoftRate, 429, "autoclaw: throttled (%s): %s", code, clipped)
 		e.Code = code
+		return e
+	case hasMarker(lower, freeAllowanceMarkers):
+		// BP-368: the per-model allowance wall in its wording shape — same
+		// verdict, hold and day boundary as the 810000 code path above. The
+		// error is tagged with the code this wording is the voice of, so
+		// classifyHTTPFor's code-scoping rule files it to the REQUESTED model
+		// (the wording's own model name is untrusted — the template names
+		// whatever ran out first). The tag is attribution, not a quote: the
+		// body itself named no code.
+		e := uperr.New(uperr.ClassHardCredit, 402,
+			"autoclaw: %s 今日用量额度已用完；该号的这个模型歇到明天 04:00，账户积分未受影响、其它模型照常",
+			modelLabel(text))
+		e.Code = "810000"
+		e.ResetAt = pool.NextDay4AM(time.Now())
+		e.ResetHard = true
 		return e
 	case hasMarker(lower, hardMarkers):
 		return uperr.New(uperr.ClassHardCredit, 402, "autoclaw: %s", clipped)

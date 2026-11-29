@@ -52,6 +52,35 @@ label.chk input{width:auto}
 .view{padding:20px 24px 60px;max-width:1500px;width:100%;margin:0 auto}
 .view[hidden]{display:none}
 
+/* BP-374：窄屏适配（2026-11-29 巡检发现）。此前全文件零 @media，196px 固定侧栏
+   在 375px 视口把主区挤成窄条、"添加账号"被压成 39×97 溢到屏外。工作型面板只在
+   宽屏用，但手机/竖屏平板上仍需能读能点：侧栏改为顶部横向条，表格容器自身横向滚动。 */
+@media (max-width:900px){
+  .shell{flex-direction:column}
+  .nav{width:100%;height:auto;position:static;flex-direction:row;flex-wrap:wrap;align-items:center;
+       border-right:0;border-bottom:1px solid var(--line);padding:10px 12px;gap:6px}
+  .nav .brand{padding:0 10px 0 0;flex:0 0 auto}
+  .nav .brand .sub{display:none}
+  .nav ul{flex-direction:row;flex-wrap:wrap;gap:4px;flex:1 1 auto}
+  .nav li a{padding:6px 9px;font-size:12px}
+  .nav li a .n{margin-left:6px}
+  .nav .foot{display:none}
+  .topbar{padding:10px 14px;flex-wrap:wrap;gap:8px}
+  .topbar h2{font-size:14px}
+  .view{padding:14px 14px 48px}
+  .stats{grid-template-columns:repeat(auto-fill,minmax(120px,1fr))}
+  /* 表格：容器横向滚动，而不是把整页撑出横向滚动条 */
+  .view table{display:block;overflow-x:auto;white-space:nowrap}
+  .view table th,.view table td{white-space:nowrap}
+}
+@media (max-width:520px){
+  .nav ul{gap:2px}
+  .nav li a{padding:5px 7px;font-size:11.5px}
+  .nav li a svg{display:none}
+  .topbar .meta{display:none}
+  .stats{grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:8px}
+}
+
 /* 源码更新提醒条（BP-88）：一行、可关闭、不与任何数据争夺注意力 */
 .updbar{display:flex;align-items:center;gap:10px;padding:9px 24px;font-size:12.5px;
   color:var(--ink);background:color-mix(in srgb,var(--accent) 12%,var(--surface));
@@ -1765,6 +1794,12 @@ function accState(a){
     return {cls:'warn', txt: why ? '冷却 · ' + why : '冷却'};
   }
   if (a.model_cooldowns && a.model_cooldowns.length) return {cls:'warn', txt:'模型冷却'};
+  // BP-366: 刷新会话已死但 AT 仍能应答（BP-145 保服务）——号还在接单，
+  // 但到期即停，必须重登。和冷却不同：冷却会解除，这个只会变糟。
+  if (a.renew_dead) {
+    const exp = a.access_expires ? fmtTime(a.access_expires) : '未知';
+    return {cls:'warn', txt:'RT失效·AT至 ' + exp};
+  }
   return {cls:'ok', txt:'就绪'};
 }
 

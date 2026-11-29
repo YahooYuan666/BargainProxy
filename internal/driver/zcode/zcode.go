@@ -217,7 +217,14 @@ func identityHeaders(req *http.Request, c *Creds, appVersion, sessionID string) 
 	req.Header.Set("x-zcode-trace-id", newUUID())
 }
 
-const defaultAppVersion = "1.0.7"
+// defaultAppVersion is the app_version the driver asks as, on every call
+// (User-Agent + X-ZCode-App-Version). ZCode gates by it (BP-361, plugins/zcode
+// 0.1.74 46ba1e4eb4 + magpie same day): an older one gets HTTP 200 +
+// {"code":0,"msg":""} with no content — refusedEnvelope below names it, and
+// marketing/Start-Plan reads answer empty to old versions too. 1.0.7 served
+// until the gate rolled (upstream plugins went 3.17.2→4.0.0 on 2026-11-29).
+// Raise it when the official client moves, not when this driver does.
+const defaultAppVersion = "4.0.0"
 
 // Stream implements driver.Driver: IR -> Anthropic body -> start-plan
 // endpoint -> Anthropic SSE -> IR events.
@@ -299,6 +306,13 @@ func (d *Driver) Stream(ctx context.Context, call driver.ChatCall, emit driver.E
 	if ct := resp.Header.Get("Content-Type"); ct != "" && !strings.Contains(ct, "event-stream") {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		resp.Body.Close()
+		// BP-361: the version gate's empty {"code":0,"msg":""} envelope lands
+		// here first. detectBusinessError passes it (code 0 is not an error
+		// code) and the old fallthrough called it a transport fault — three
+		// account attempts against a refusal no account can answer.
+		if refusedEnvelope(raw) {
+			return nil, versionRefusedErr()
+		}
 		if code, msg, ok := detectBusinessError(raw); ok {
 			return nil, classifyBusiness(code, msg, call.UpstreamModel)
 		}
@@ -337,15 +351,37 @@ func (d *Driver) normalizeBody(call driver.ChatCall, creds *Creds, withThinkingH
 	var userSystem []string
 	hadThinking := false
 	hadUnsigned := false
+	// BP-367 (magpie 91dfeb071f): only the OPENING run of system blocks joins
+	// the system prompt — that is the prompt-cache prefix's anchor. A system
+	// message after the first non-system turn (ZCode's per-turn reminders)
+	// folded in would rewrite the cached prefix every turn, so it travels as a
+	// user turn carrying the text verbatim (the endpoint has no system role
+	// inside messages).
+	seenNonSystem := false
 	for _, m := range req.Messages {
 		if m.Role == ir.RoleSystem {
+			var texts []string
 			for _, p := range m.Content {
 				if p.Kind == "text" && p.Text != "" {
-					userSystem = append(userSystem, p.Text)
+					texts = append(texts, p.Text)
 				}
 			}
+			if len(texts) == 0 {
+				continue
+			}
+			if seenNonSystem {
+				for _, tx := range texts {
+					messages = append(messages, map[string]any{
+						"role":   "user",
+						"content": []map[string]any{{"type": "text", "text": tx}},
+					})
+				}
+				continue
+			}
+			userSystem = append(userSystem, texts...)
 			continue
 		}
+		seenNonSystem = true
 		wire := map[string]any{"role": string(m.Role)}
 		var parts []map[string]any
 		// Replay signed/unsigned thinking blocks for assistant tool-use turns
@@ -618,7 +654,8 @@ func (d *Driver) parseAnthropicSSE(ctx context.Context, r io.Reader, call driver
 			// message_start
 			Message *struct {
 				Usage *struct {
-					InputTokens int `json:"input_tokens"`
+					InputTokens  int `json:"input_tokens"`
+					OutputTokens int `json:"output_tokens"`
 					// Anthropic-wire prefix cache accounting (BP-53). Pointers:
 					// absent must not read as a reported zero.
 					CacheCreationInputTokens *int `json:"cache_creation_input_tokens"`
@@ -668,6 +705,13 @@ func (d *Driver) parseAnthropicSSE(ctx context.Context, r io.Reader, call driver
 					usage.CacheKnown = true
 				}
 				usage.InputTokens = total
+				// BP-373: some upstreams already carry an output count in
+				// message_start (sub2api 5b2498bac9: a stream cut before
+				// message_delta must not lose it). Keep the observed value;
+				// message_delta's cumulative count overwrites below.
+				if u.OutputTokens > 0 {
+					usage.OutputTokens = u.OutputTokens
+				}
 				gotUsage = true
 			}
 		case "content_block_start":
@@ -744,6 +788,13 @@ func (d *Driver) parseAnthropicSSE(ctx context.Context, r io.Reader, call driver
 		return nil, uperr.New(uperr.ClassCanceled, 0, "zcode: stream canceled: %v", ctx.Err())
 	}
 	if !terminated {
+		// BP-361: the version gate also answers under an event-stream
+		// content-type with the bare envelope and no frames. firstBytes holds
+		// the opening bytes, so the refusal is recognizable here before it is
+		// misfiled as a broken stream.
+		if refusedEnvelope([]byte(firstBytes.String())) {
+			return nil, versionRefusedErr()
+		}
 		// BP-253: name what arrived. A 200 whose stream carries no message_stop
 		// is either an upstream error wearing a 200, a shape change, or a
 		// truncated stream — and only the bytes can tell which.
@@ -850,6 +901,48 @@ var minuteRateWords = regexp.MustCompile(`(?i)每分钟|per\s*minute|\bRPM\b|rat
 // isQuotaFamily reports whether the code belongs to the quota-exhaustion family
 // whose wording may still name a per-minute cap.
 func isQuotaFamily(code int) bool { return quotaFamilyCodes[code] }
+
+// refusedEnvelope (BP-361, plugins/zcode 0.1.74 46ba1e4eb4) recognizes the
+// version gate's refusal: a 200 whose whole body is {"code":0,"msg":"","logid":
+// …} — no error and no content, no frames. Upstream plugins #1639: magpie took
+// it for a reply that did not stream, agents for a stream without a stop
+// reason. What answers a request carries content, choices or data; code 0 with
+// an empty msg carries nothing at all.
+func refusedEnvelope(raw []byte) bool {
+	if len(raw) == 0 || len(raw) > 1024 {
+		return false
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &doc); err != nil || doc == nil {
+		return false
+	}
+	codeRaw, ok := doc["code"]
+	if !ok {
+		return false // upstream's `b.code ?? ""` reads absent as "" ≠ "0"
+	}
+	code := strings.Trim(string(codeRaw), `"`)
+	if code != "0" {
+		return false
+	}
+	if msg, ok := doc["msg"]; ok && strings.TrimSpace(strings.Trim(string(msg), `"`)) != "" {
+		return false // a non-empty msg is an answer of some kind
+	}
+	for _, k := range []string{"data", "error", "content", "choices", "result", "usage", "parts", "candidates"} {
+		if _, ok := doc[k]; ok {
+			return false
+		}
+	}
+	return true
+}
+
+// versionRefusedErr says the empty envelope as the 400 it is: request-scoped
+// (no account rests, and re-asking the same version eight times is pointless),
+// naming both the version asked as and the way out.
+func versionRefusedErr() *uperr.Error {
+	return uperr.New(uperr.ClassBadRequest, 200,
+		"zcode: upstream refused this client with an empty {\"code\":0,\"msg\":\"\"} envelope — app_version %q is one it no longer serves; raise defaultAppVersion to the installed client's",
+		defaultAppVersion)
+}
 
 func detectBusinessError(raw []byte) (int, string, bool) {
 	var doc struct {

@@ -30,6 +30,8 @@ package server
 import (
 	"io"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -90,6 +92,15 @@ func (l *lockedWriter) writeString(s string) error {
 type streamKeepalive struct {
 	lw        *lockedWriter
 	pingFrame string // "" = comments only; otherwise the frame used once started
+	// idleFrame is what silence emits (": keepalive\n\n" on the SSE-spec
+	// faces). The Gemini face sends "\n\n" instead: google.golang.org/genai
+	// skips empty frames but rejects comment lines with "invalid stream
+	// chunk" (BP-364, CLIProxyAPI 173baf1de4). suppress goes further: a frame
+	// of ANY shape wedges js-genai < 1.32 (Gemini CLI) — its buffer-head
+	// regex never consumes past one — so those clients get silence (sub2api
+	// ca236afc8c), accepting the proxy idle-cut risk a broken stream beats.
+	idleFrame string
+	suppress  bool
 
 	mu       sync.Mutex
 	started  bool
@@ -107,6 +118,12 @@ type streamKeepalive struct {
 // keepalive their parsers tolerate (Responses sequence numbers and Chat
 // chunks must not be invented by us).
 func newStreamKeepalive(w http.ResponseWriter, pingFrame string) (*lockedWriter, *streamKeepalive) {
+	return newStreamKeepaliveFace(w, pingFrame, ": keepalive\n\n", false)
+}
+
+// newStreamKeepaliveFace is newStreamKeepalive with the idle frame and the
+// suppression policy named. The Gemini face is the caller that needs both.
+func newStreamKeepaliveFace(w http.ResponseWriter, pingFrame, idleFrame string, suppress bool) (*lockedWriter, *streamKeepalive) {
 	lw := &lockedWriter{w: w}
 	if fl, ok := w.(http.Flusher); ok {
 		lw.fl = fl
@@ -114,6 +131,8 @@ func newStreamKeepalive(w http.ResponseWriter, pingFrame string) (*lockedWriter,
 	ka := &streamKeepalive{
 		lw:        lw,
 		pingFrame: pingFrame,
+		idleFrame: idleFrame,
+		suppress:  suppress,
 		lastEvt:   time.Now(),
 		lastPing:  time.Now(), // do not ping immediately on a started stream
 		stop:      make(chan struct{}),
@@ -195,10 +214,10 @@ func (k *streamKeepalive) silenceTick(gap time.Duration, deadline *time.Time) bo
 		k.lastEvt = now
 	}
 	k.mu.Unlock()
-	if !silent {
+	if !silent || k.suppress {
 		return true
 	}
-	frame := ": keepalive\n\n"
+	frame := k.idleFrame
 	if pingDue {
 		frame = k.pingFrame
 	}
@@ -206,4 +225,56 @@ func (k *streamKeepalive) silenceTick(gap time.Duration, deadline *time.Time) bo
 		return false // client is gone; nothing left to keep alive
 	}
 	return true
+}
+
+// geminiKeepalivePolicy decides what (if anything) the Gemini v1beta face may
+// emit while the upstream is quiet, from the client's own SDK headers
+// (BP-364; UA and X-Goog-Api-Client both carry the hint — Gemini CLI's UA is
+// "GeminiCLI/…" with the SDK version only in X-Goog-Api-Client):
+//
+//   - go-genai / python-genai: comment lines abort the stream ("invalid
+//     stream chunk"), empty frames are skipped — so the idle frame is "\n\n"
+//     (CLIProxyAPI 173baf1de4 switched for exactly this).
+//   - js-genai < 1.32 (Gemini CLI ≤ 0.70 locks 1.30.0): the buffer-head
+//     regex consumes nothing after ANY frame, comments and empties alike —
+//     silence (sub2api ca236afc8c; 1.32.0 googleapis/js-genai c9c1359 fixed
+//     the parser, so later versions get frames again).
+//   - everything else: empty frames — Google's own API never sends comment
+//     lines, so no Gemini-face client is proven against them; "\n\n" is
+//     skipped by every spec parser.
+func geminiKeepalivePolicy(userAgent, apiClient string) (idleFrame string, suppress bool) {
+	hint := strings.ToLower(userAgent + " " + apiClient)
+	_, version, hasSDK := strings.Cut(hint, "google-genai-sdk/")
+	if !hasSDK {
+		return "\n\n", false
+	}
+	if strings.Contains(hint, "gl-node/") {
+		if jsGenAIVersionRejectsSSEComments(version) {
+			return "", true
+		}
+		return "\n\n", false
+	}
+	return "\n\n", false
+}
+
+// jsGenAIVersionRejectsSSEComments reports whether the js-genai version after
+// "google-genai-sdk/" is older than 1.32.0, the first release whose stream
+// parser ignores non-data events. Unparseable versions read as new: the
+// default stays "send frames", the behaviour every other client has.
+func jsGenAIVersionRejectsSSEComments(version string) bool {
+	version, _, _ = strings.Cut(version, " ")
+	majorStr, rest, ok := strings.Cut(version, ".")
+	if !ok {
+		return false
+	}
+	minorStr, _, _ := strings.Cut(rest, ".")
+	major, err := strconv.Atoi(strings.TrimSpace(majorStr))
+	if err != nil {
+		return false
+	}
+	minor, err := strconv.Atoi(strings.TrimSpace(minorStr))
+	if err != nil {
+		return false
+	}
+	return major < 1 || (major == 1 && minor < 32)
 }

@@ -71,7 +71,15 @@ func (m *mockWorkBuddy) handler() http.Handler {
 				fmt.Fprint(w, `{"code":12153,"msg":"12153:refresh token failed"}`)
 				return
 			}
-			fmt.Fprintf(w, `{"code":0,"data":{"accessToken":%q,"expiresIn":5184000}}`, m.authGate)
+			// BP-366: the daily forced refresh now runs for workbuddy even
+			// far from expiry, so the mock must answer a usable pair — the
+			// old empty accessToken was tolerated only because the scheduled
+			// refresh skipped these accounts.
+			access := m.authGate
+			if access == "" {
+				access = testToken("wb-renewed")
+			}
+			fmt.Fprintf(w, `{"code":0,"data":{"accessToken":%q,"refreshToken":%q,"expiresIn":5184000}}`, access, testToken("refresh"))
 		case m.authGate != "" && r.Header.Get("Authorization") != "Bearer "+m.authGate:
 			// Revoked token: the growth/billing domains reject every call.
 			w.WriteHeader(http.StatusUnauthorized)

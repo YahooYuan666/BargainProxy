@@ -235,6 +235,23 @@ type Account struct {
 
 	// LastPickSeq is a monotonic sequence for the 0.1s anti-collision gap.
 	LastPickSeq uint64 `json:"-"`
+
+	// RenewDead (BP-366, misakano #296) marks a refresh session the upstream
+	// wiped while the access token still answers chat — the BP-145 state
+	// that keeps serving but can never renew. Orthogonal to Disabled and to
+	// the cooldown clock: the account TAKES traffic, and the panel shows the
+	// access-token countdown so a human knows when it stops for good without
+	// a re-login. Set by the workbuddy refresh path, cleared by the next
+	// successful refresh (an upstream restore or new credentials).
+	RenewDead   bool      `json:"renew_dead,omitempty"`
+	RenewDeadAt time.Time `json:"renew_dead_at,omitempty"`
+	// AccessExpiresAt is when the current access token expires, for the
+	// panel's countdown. Every successful refresh rewrites it; RenewDead
+	// pairs it with the moment the account stops serving entirely.
+	AccessExpiresAt time.Time `json:"access_expires_at,omitempty"`
+	// LastForcedRefresh is when the daily early probe last ran (BP-366).
+	// In-memory only: a restart re-probes within the hour anyway.
+	LastForcedRefresh time.Time `json:"-"`
 }
 
 // RequestLog is one request audit row. Metadata only — never prompts or
