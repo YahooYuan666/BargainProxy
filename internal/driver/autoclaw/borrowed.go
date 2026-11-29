@@ -174,13 +174,26 @@ func (d *Driver) CompleteInspiration(ctx context.Context, acc *model.Account) (a
 
 // CN card fingerprint. The domestic client's shared request layer stamps
 // every call (the asset-operation service included) with its own build
-// version and channel. The check-in card is the only endpoint here that
-// belongs to that newer client, so it carries that build rather than the
-// 1.12.1 web stamp the older userapi/wallet calls use.
+// version and channel. The check-in card belongs to the 2.6 client, so it
+// carries THAT build — BP-370 (plugins/autoclaw 0.2.30 19ceebf751): 2.5.3
+// predates the card and the endpoint answers it 410000/401 「用户未登录」
+// because the token was minted for the older client generation.
 const (
-	cnCardVersion = "2.5.3"
+	cnCardVersion = "2.6.0"
 	cnCardChannel = "official"
+
+	// The 2.6 client issues these through Electron 44's session.fetch, so the
+	// UA is Chromium's with the app name (zwork) and both versions in it. The
+	// upstream measured these exact numbers off the 2.6.0 package.
+	cnCardChromeVersion   = "152.0.7977.130"
+	cnCardElectronVersion = "44.7.0"
 )
+
+// cardUserAgent is Electron 44's session.fetch default UA with the 2.6 build.
+func cardUserAgent(version string) string {
+	return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) zwork/" +
+		version + " Chrome/" + cnCardChromeVersion + " Electron/" + cnCardElectronVersion + " Safari/537.36"
+}
 
 // cardHeaders is the domestic client's header set plus the per-request id the
 // check-in endpoints require.
@@ -188,7 +201,8 @@ func cardHeaders(token, secret, requestID string) http.Header {
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
 	h := http.Header{}
 	h.Set("Content-Type", "application/json")
-	h.Set("Accept", "*/*")
+	h.Set("Accept", "application/json")
+	h.Set("User-Agent", cardUserAgent(cnCardVersion))
 	h.Set("X-Version", cnCardVersion)
 	h.Set("X-Tm", "win")
 	h.Set("X-Product", "autoclaw")
@@ -400,6 +414,87 @@ func (d *Driver) CheckinCard(ctx context.Context, acc *model.Account) (*CheckinC
 		return nil, uperr.New(uperr.ClassTransport, 0, "autoclaw checkin card: %v", err)
 	}
 	return card, nil
+}
+
+// ClaimCheckinCard spends the day's single card claim (BP-370, plugins/autoclaw
+// 0.2.30 19ceebf751). AutoClaw 2.6's streak card is a SECOND check-in,
+// independent of the task-list daily_signin: the ledger's 「每日签到 +400」
+// comes from task-list→task-complete, 「每日签到奖励 +300」 from this card
+// (连签 1/7, 7×300, valid 7 days). The official client claims BOTH.
+//
+// De-duplication is upstream's (by day), but the card's own status is checked
+// first: an already-claimed card is DONE, never re-claimed (650304
+// alreadyClaimed). 650301 notEligible is not a failure — an account the
+// experiment did not put in the card group simply has nothing to claim.
+//
+// Returns (claimed, reward, note, err); claimed=false with err=nil covers
+// "already claimed" and "not eligible".
+func (d *Driver) ClaimCheckinCard(ctx context.Context, acc *model.Account) (bool, int64, string, error) {
+	card, err := d.CheckinCard(ctx, acc)
+	if err != nil {
+		return false, 0, "", err
+	}
+	if !card.CardVisible {
+		return false, 0, "卡片未对该号开放（实验组外）", nil
+	}
+	switch card.ClaimStatus {
+	case "claimed":
+		return false, card.ClaimedAmount, "今日卡片已领", nil
+	case "processing":
+		return false, 0, "卡片领取处理中", nil
+	}
+	cr, err := ParseCreds(acc.CredsJSON)
+	if err != nil {
+		return false, 0, "", uperr.New(uperr.ClassAuth, 0, "autoclaw: %v", err)
+	}
+	body, _ := json.Marshal(map[string]any{"client_request_id": requestUUID()})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.base()+checkinClaimPath, bytes.NewReader(body))
+	if err != nil {
+		return false, 0, "", err
+	}
+	req.Header = cardHeaders(cr.bearer(), strings.TrimSpace(d.cfg.AppSecret), requestUUID())
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := d.rpc.Do(req)
+	if err != nil {
+		return false, 0, "", uperr.New(httpx.ClassifyTransportErr(ctx, err), 0, "autoclaw checkin claim: %v", err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode != http.StatusOK {
+		return false, 0, "", classifyHTTP(resp.StatusCode, raw)
+	}
+	var env struct {
+		Code int             `json:"code"`
+		Msg  string          `json:"msg"`
+		Data json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return false, 0, "", uperr.New(uperr.ClassTransport, 0, "autoclaw checkin claim: parse: %v", err)
+	}
+	switch env.Code {
+	case 0:
+	case 650304: // alreadyClaimed — the day's claim is spent, reads as done
+		return false, card.ClaimedAmount, "今日卡片已领", nil
+	case 650301: // notEligible — the account is outside the card experiment
+		return false, 0, "本周不满足连签条件", nil
+	case 650302: // processing — upstream is still granting
+		return false, 0, "卡片领取处理中，稍后到账", nil
+	default:
+		return false, 0, "", classifyBusiness(env.Code, env.Msg)
+	}
+	var granted struct {
+		Amount  int64 `json:"amount"`
+		Credits int64 `json:"credits"`
+	}
+	_ = json.Unmarshal(env.Data, &granted)
+	reward := granted.Amount
+	if reward == 0 {
+		reward = granted.Credits
+	}
+	if reward == 0 {
+		reward = card.ClaimableAmount
+	}
+	return true, reward, "卡片 +" + strconv.FormatInt(reward, 10) + " 分", nil
 }
 
 // parseCheckinCard reads the card payload tolerantly: the outer keys are

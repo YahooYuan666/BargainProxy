@@ -1384,6 +1384,23 @@ func (s *Scheduler) checkinAutoClaw(ctx context.Context, acc *model.Account) (st
 	if err != nil {
 		return "autoclaw checkin failed: " + err.Error() + loginNote + inspirationNote, err
 	}
+	// BP-370 (plugins/autoclaw 0.2.30 19ceebf751): AutoClaw 2.6's streak card is
+	// a SECOND, INDEPENDENT check-in (+300/day, 连签 1/7·7×300·7 天有效) that
+	// the task-list daily_signin does not spend — the official client claims
+	// both. Best-effort: a card refusal must not cost the check-in that
+	// already succeeded above, and already-claimed / not-eligible read as done.
+	cardNote := ""
+	cardReward := int64(0)
+	if claimed, reward, note, cerr := drv.ClaimCheckinCard(ctx, acc); cerr != nil {
+		cardNote = "；连签卡未领（" + clipNote(cerr.Error()) + "）"
+	} else {
+		if claimed {
+			cardReward = reward
+		}
+		if note != "" {
+			cardNote = "；" + note
+		}
+	}
 	if prober, ok := s.gw.Driver(model.ChannelAutoClaw).(driver.Prober); ok {
 		if res, perr := prober.Probe(ctx, acc); perr == nil {
 			s.gw.ApplyProbe(acc, res)
@@ -1391,12 +1408,12 @@ func (s *Scheduler) checkinAutoClaw(ctx context.Context, acc *model.Account) (st
 		}
 	}
 	switch {
-	case checkedIn:
-		return "already checked in today" + loginNote + inspirationNote, nil
-	case enable:
-		return fmt.Sprintf("checkin ok (reward %d points)%s%s", credits, loginNote, inspirationNote), nil
+	case checkedIn && cardReward == 0:
+		return "already checked in today" + loginNote + inspirationNote + cardNote, nil
+	case enable || cardReward > 0:
+		return fmt.Sprintf("checkin ok (reward %d points)%s%s%s", credits+cardReward, loginNote, inspirationNote, cardNote), nil
 	default:
-		return "autoclaw checkin not available" + loginNote + inspirationNote, nil
+		return "autoclaw checkin not available" + loginNote + inspirationNote + cardNote, nil
 	}
 }
 
