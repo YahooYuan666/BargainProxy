@@ -137,3 +137,45 @@ func TestClaimCardNotVisible(t *testing.T) {
 		t.Fatalf("note = %q, want the experiment-group wording", note)
 	}
 }
+
+// BP-370: the card route is LANE-SCOPED. An overseas account must go to the
+// autoglm.ai host with the 2.6.1 build; sending it to the CN acceleration
+// domain answers 401 「用户未登录」, which is a lane mismatch, not a dead
+// credential — the field case that made the card unreadable for a global
+// account while task-list check-in worked fine.
+func TestCheckinHostsLaneScoped(t *testing.T) {
+	d := cardDriver("https://cn.example")
+
+	cn := &model.Account{ID: "autoclaw:cn-1", Channel: model.ChannelAutoClaw,
+		CredsJSON: mustJSON(map[string]any{"access_token": "t", "uid": "cn-1", "region": "cn"})}
+	cnHosts := d.checkinHosts(cn)
+	if len(cnHosts) != 2 {
+		t.Fatalf("CN hosts = %v, want the acceleration host plus its fallback", cnHosts)
+	}
+	if cnHosts[0] != "https://cn.example" || cnHosts[1] != cnCheckinFallbackHost {
+		t.Fatalf("CN hosts = %v, want [https://cn.example %s]", cnHosts, cnCheckinFallbackHost)
+	}
+	if v := d.cardVersionFor(mustCreds(cn)); v != cnCardVersion {
+		t.Fatalf("CN version = %q, want %q", v, cnCardVersion)
+	}
+
+	global := &model.Account{ID: "autoclaw:g-1", Channel: model.ChannelAutoClaw,
+		CredsJSON: mustJSON(map[string]any{"access_token": "t", "uid": "g-1", "region": "global"})}
+	gHosts := d.checkinHosts(global)
+	if len(gHosts) != 1 {
+		t.Fatalf("global hosts = %v, want exactly one (autoglm.ai, no CN fallback)", gHosts)
+	}
+	if strings.Contains(gHosts[0], "zhipuai.cn") {
+		t.Fatalf("global host = %q, must never be the CN domain", gHosts[0])
+	}
+	if v := d.cardVersionFor(mustCreds(global)); v != globalCardVersion {
+		t.Fatalf("global version = %q, want %q (the overseas 2.6.1 build)", v, globalCardVersion)
+	}
+}
+
+func mustJSON(v any) []byte { b, _ := json.Marshal(v); return b }
+
+func mustCreds(acc *model.Account) *Creds {
+	c, _ := ParseCreds(acc.CredsJSON)
+	return c
+}

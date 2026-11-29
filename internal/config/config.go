@@ -318,6 +318,12 @@ type AutoClawSettings struct {
 	// (userapi_base) since the start; the overseas one did not, which made the
 	// lane untestable end-to-end and left host migrations to a source edit.
 	OverseasBase string `json:"overseas_base"`
+
+	// CNCheckinFallbackBase overrides the CN card route's second host (BP-370,
+	// default https://autoglm-api.zhipuai.cn). The upstream tries the
+	// acceleration domain first and this one when it is down; here only so a
+	// host migration stays a config change rather than a source edit.
+	CNCheckinFallbackBase string `json:"cn_checkin_fallback_base"`
 }
 
 // QoderSettings configures the Alibaba Qoder channel (PAT + COSY protocol).

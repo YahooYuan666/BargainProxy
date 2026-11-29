@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -187,6 +188,14 @@ const (
 	// upstream measured these exact numbers off the 2.6.0 package.
 	cnCardChromeVersion   = "152.0.7977.130"
 	cnCardElectronVersion = "44.7.0"
+
+	// The overseas 2.6 package ships its own build number (2.6.1) and only
+	// serves the card on autoglm.ai.
+	globalCardVersion = "2.6.1"
+
+	// cnCheckinFallbackHost is the CN card route's second host: the upstream
+	// keeps the route on this domain for when the acceleration host is down.
+	cnCheckinFallbackHost = "https://autoglm-api.zhipuai.cn"
 )
 
 // cardUserAgent is Electron 44's session.fetch default UA with the 2.6 build.
@@ -197,13 +206,16 @@ func cardUserAgent(version string) string {
 
 // cardHeaders is the domestic client's header set plus the per-request id the
 // check-in endpoints require.
-func cardHeaders(token, secret, requestID string) http.Header {
+func cardHeaders(token, secret, requestID, version string) http.Header {
+	if version == "" {
+		version = cnCardVersion
+	}
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
 	h := http.Header{}
 	h.Set("Content-Type", "application/json")
 	h.Set("Accept", "application/json")
-	h.Set("User-Agent", cardUserAgent(cnCardVersion))
-	h.Set("X-Version", cnCardVersion)
+	h.Set("User-Agent", cardUserAgent(version))
+	h.Set("X-Version", version)
 	h.Set("X-Tm", "win")
 	h.Set("X-Product", "autoclaw")
 	h.Set("X-Auth-Appid", appID)
@@ -374,6 +386,37 @@ type CheckinCard struct {
 	FetchedAt       time.Time `json:"fetched_at,omitempty"`
 }
 
+// checkinHosts returns the identity_gateway hosts to try, in order (BP-370,
+// plugins/autoclaw 0.2.30 19ceebf751): the CN release uses the acceleration
+// domain with autoglm-api.zhipuai.cn as a fallback; the overseas release only
+// autoglm.ai. Sending an overseas account to the CN host answers 401
+// 「用户未登录」 — the token was minted for the other lane, which is not a
+// credential failure and must not rest the account.
+func (d *Driver) checkinHosts(acc *model.Account) []string {
+	if d.Overseas(acc) {
+		return []string{d.overseasBase()}
+	}
+	hosts := []string{d.base()}
+	fallback := strings.TrimRight(d.cfg.CNCheckinFallbackBase, "/")
+	if fallback == "" {
+		fallback = cnCheckinFallbackHost
+	}
+	if fallback != hosts[0] {
+		hosts = append(hosts, fallback)
+	}
+	return hosts
+}
+
+// cardVersionFor is the X-Version the card route wants: the CN and overseas
+// 2.6 packages ship different builds (2.6.0 / 2.6.1), and the card endpoint
+// reads it as part of the client identity.
+func (d *Driver) cardVersionFor(cr *Creds) string {
+	if cr != nil && cr.Region == realmOverseas {
+		return globalCardVersion
+	}
+	return cnCardVersion
+}
+
 // CheckinCard reads the domestic check-in card. It is a GET and spends
 // nothing: the day's single claim is spent by checkin/claim, which this
 // gateway deliberately does not call while the old daily_signin task still
@@ -383,12 +426,40 @@ func (d *Driver) CheckinCard(ctx context.Context, acc *model.Account) (*CheckinC
 	if err != nil {
 		return nil, uperr.New(uperr.ClassAuth, 0, "autoclaw: %v", err)
 	}
+	var lastErr error
+	for _, host := range d.checkinHosts(acc) {
+		card, cerr := d.checkinCardOn(ctx, host, cr)
+		if cerr == nil {
+			return card, nil
+		}
+		lastErr = cerr
+		// Only a HOST-shaped failure moves to the next host: the upstream's
+		// "network error / 5xx / non-JSON" rule, plus a lane mismatch that
+		// reads as an auth refusal. A real business refusal is the answer.
+		ue, ok := uperr.As(cerr)
+		if !ok {
+			return nil, cerr
+		}
+		if ue.Class == uperr.ClassAuth || ue.Class == uperr.ClassTransport || ue.Status >= 500 {
+			continue
+		}
+		return nil, cerr
+	}
+	if lastErr == nil {
+		lastErr = uperr.New(uperr.ClassTransport, 0, "autoclaw checkin card: no host answered")
+	}
+	return nil, lastErr
+}
+
+// checkinCardOn reads the card from one host.
+func (d *Driver) checkinCardOn(ctx context.Context, host string, cr *Creds) (*CheckinCard, error) {
 	rid := requestUUID()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.base()+checkinCardPath, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, host+checkinCardPath, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header = cardHeaders(cr.bearer(), strings.TrimSpace(d.cfg.AppSecret), rid)
+	version := d.cardVersionFor(cr)
+	req.Header = cardHeaders(cr.bearer(), strings.TrimSpace(d.cfg.AppSecret), rid, version)
 	resp, err := d.rpc.Do(req)
 	if err != nil {
 		return nil, uperr.New(httpx.ClassifyTransportErr(ctx, err), 0, "autoclaw checkin card: %v", err)
@@ -396,6 +467,11 @@ func (d *Driver) CheckinCard(ctx context.Context, acc *model.Account) (*CheckinC
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK {
+		// BP-370 diagnostic: the card route's refusal is the only evidence of
+		// which header/lane it wants (401 「用户未登录」 has several causes).
+		// One line — host + version + status + body head, never the token.
+		log.Printf("autoclaw checkin card: %s%s → %d v=%s body=%s",
+			host, checkinCardPath, resp.StatusCode, version, uperr.Truncate(string(raw), 300))
 		return nil, classifyHTTP(resp.StatusCode, raw)
 	}
 	var env struct {
@@ -448,15 +524,43 @@ func (d *Driver) ClaimCheckinCard(ctx context.Context, acc *model.Account) (bool
 		return false, 0, "", uperr.New(uperr.ClassAuth, 0, "autoclaw: %v", err)
 	}
 	body, _ := json.Marshal(map[string]any{"client_request_id": requestUUID()})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.base()+checkinClaimPath, bytes.NewReader(body))
-	if err != nil {
-		return false, 0, "", err
+	// BP-370: the claim follows the same lane as the read — an overseas
+	// account claims on autoglm.ai, a CN one on the acceleration domain (with
+	// its fallback). The other lane's host answers 401 「用户未登录」.
+	version := d.cardVersionFor(cr)
+	var resp *http.Response
+	var lastErr error
+	for _, host := range d.checkinHosts(acc) {
+		req, rerr := http.NewRequestWithContext(ctx, http.MethodPost, host+checkinClaimPath, bytes.NewReader(body))
+		if rerr != nil {
+			return false, 0, "", rerr
+		}
+		req.Header = cardHeaders(cr.bearer(), strings.TrimSpace(d.cfg.AppSecret), requestUUID(), version)
+		req.Header.Set("Content-Type", "application/json")
+		got, derr := d.rpc.Do(req)
+		if derr != nil {
+			lastErr = uperr.New(httpx.ClassifyTransportErr(ctx, derr), 0, "autoclaw checkin claim: %v", derr)
+			continue
+		}
+		if got.StatusCode == http.StatusOK {
+			resp = got
+			break
+		}
+		bodyBytes, _ := io.ReadAll(io.LimitReader(got.Body, 1<<10))
+		got.Body.Close()
+		lastErr = classifyHTTP(got.StatusCode, bodyBytes)
+		// Only a lane/host-shaped failure moves on; a business refusal is the
+		// answer (it carries the code the switch below reads).
+		if ue, ok := uperr.As(lastErr); ok && ue.Class == uperr.ClassAuth {
+			continue
+		}
+		return false, 0, "", lastErr
 	}
-	req.Header = cardHeaders(cr.bearer(), strings.TrimSpace(d.cfg.AppSecret), requestUUID())
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := d.rpc.Do(req)
-	if err != nil {
-		return false, 0, "", uperr.New(httpx.ClassifyTransportErr(ctx, err), 0, "autoclaw checkin claim: %v", err)
+	if resp == nil {
+		if lastErr == nil {
+			lastErr = uperr.New(uperr.ClassTransport, 0, "autoclaw checkin claim: no host answered")
+		}
+		return false, 0, "", lastErr
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
