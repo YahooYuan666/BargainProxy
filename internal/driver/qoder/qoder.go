@@ -412,7 +412,10 @@ func (d *Driver) streamOnce(ctx context.Context, rt *runtime, call driver.ChatCa
 		emitErr    error
 		usageObj   *usage
 	)
-	acc := newStreamAccumulator(reqID, created, display, toolsEnabled, func(chunk string) {
+	plan := structuredOutputPlan(call.Request)
+	inject := plan.Inject
+	var structuredText strings.Builder
+	acc := newStreamAccumulator(reqID, created, display, toolsEnabled && !inject, func(chunk string) {
 		if emitErr != nil {
 			return
 		}
@@ -446,12 +449,19 @@ func (d *Driver) streamOnce(ctx context.Context, rt *runtime, call driver.ChatCa
 				emitted = true
 			}
 			if ch.Delta.Content != "" {
-				textBuf.WriteString(ch.Delta.Content)
-				if err := emit(ir.StreamEvent{Kind: ir.EvText, Delta: ch.Delta.Content}); err != nil {
-					emitErr = err
-					return
+				// Structured mode buffers prose until the forced
+				// StructuredOutput call is seen: text before that call is
+				// discarded, exactly as the upstream plugin does.
+				if inject {
+					structuredText.WriteString(ch.Delta.Content)
+				} else {
+					textBuf.WriteString(ch.Delta.Content)
+					if err := emit(ir.StreamEvent{Kind: ir.EvText, Delta: ch.Delta.Content}); err != nil {
+						emitErr = err
+						return
+					}
+					emitted = true
 				}
-				emitted = true
 			}
 			for _, tc := range ch.Delta.ToolCalls {
 				// BP-320: fragment routing goes through the shared folder — a NEW
@@ -459,6 +469,11 @@ func (d *Driver) streamOnce(ctx context.Context, rt *runtime, call driver.ChatCa
 				// #930, magpie 835439eb); a late id for an open id-less call fills
 				// it instead of splitting. Renumbered from 0 in start order.
 				fr := toolFolder.Add(tc.Index, tc.ID, tc.Function.Name, tc.Function.Arguments)
+				if inject {
+					// The forced StructuredOutput call is the answer, not a
+					// tool round: suppress every tool event.
+					continue
+				}
 				if fr.Started {
 					if err := emit(ir.StreamEvent{Kind: ir.EvToolStart, ToolIndex: fr.Slot, ToolCall: &ir.ToolCall{ID: fr.ID, Name: fr.Name}}); err != nil {
 						emitErr = err
@@ -534,12 +549,30 @@ func (d *Driver) streamOnce(ctx context.Context, rt *runtime, call driver.ChatCa
 	}
 
 	out := &ir.ChatResponse{Model: call.Request.Model, CreatedAt: created, Message: ir.Message{Role: ir.RoleAssistant}}
-	for _, c := range toolFolder.List() {
-		out.Message.ToolCalls = append(out.Message.ToolCalls, ir.ToolCall{ID: c.ID, Name: c.Name, Arguments: c.Args})
-	}
-	out.Message.Content = []ir.ContentPart{{Kind: "text", Text: textBuf.String()}}
 	out.Thinking = thinkBuf.String()
-	out.StopReason = mapStop(acc.finalFinishReason())
+	if inject {
+		// The forced tool call's arguments ARE the answer. Prose before the
+		// call is discarded; if the model ignored the forcing and answered in
+		// prose, that prose is the best JSON we have.
+		answer := structuredArgsFromCalls(toolFolder.List())
+		if answer == "" {
+			answer = structuredText.String()
+		}
+		out.Message.Content = []ir.ContentPart{{Kind: "text", Text: answer}}
+		out.StopReason = ir.StopEnd
+		if answer != "" {
+			if err := emit(ir.StreamEvent{Kind: ir.EvText, Delta: answer}); err != nil {
+				return nil, emitted, err
+			}
+			emitted = true
+		}
+	} else {
+		for _, c := range toolFolder.List() {
+			out.Message.ToolCalls = append(out.Message.ToolCalls, ir.ToolCall{ID: c.ID, Name: c.Name, Arguments: c.Args})
+		}
+		out.Message.Content = []ir.ContentPart{{Kind: "text", Text: textBuf.String()}}
+		out.StopReason = mapStop(acc.finalFinishReason())
+	}
 	if usageObj != nil {
 		// BP-167: the upstream can silently bill a different model than the
 		// one requested (qoder2api-hub #105: kmodel_latest recorded as auto).
@@ -740,6 +773,10 @@ func (d *Driver) buildChatBody(call driver.ChatCall, rt *runtime, cat *ModelCata
 	if err != nil {
 		return nil, "", "", false, "", uperr.New(uperr.ClassBadRequest, 400, "qoder: %v", err)
 	}
+	// Structured output: Qoder ignores a bare response_format, so the schema
+	// becomes a forced StructuredOutput tool (or a system hint when it cannot
+	// be forced). Runs before messages/tools are extracted.
+	applyStructuredOutput(payload, structuredOutputPlan(call.Request))
 	display, qoderKey, err := cat.resolveModel(call.UpstreamModel)
 	if err != nil {
 		return nil, "", "", false, "", uperr.New(uperr.ClassBadRequest, 400, "qoder: %v", err)

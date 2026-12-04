@@ -40,6 +40,24 @@ type Request struct {
 	// It used to be dropped entirely (BP-335, sub2api #8963), so an upstream
 	// that honours stop sequences returned the marker AND the text after it.
 	Stop json.RawMessage `json:"stop,omitempty"`
+	// Text carries the structured-output format (text.format). Only
+	// text.format is read; the rest of the block is not implemented.
+	Text *WireText `json:"text,omitempty"`
+}
+
+// WireText is the Responses `text` block. Only `format` (structured output)
+// is read; other subfields are not implemented and stay silent.
+type WireText struct {
+	Format *WireTextFormat `json:"format,omitempty"`
+}
+
+// WireTextFormat is Responses' structured-output shape:
+// {"type":"json_schema","name":...,"schema":...} or {"type":"json_object"}.
+type WireTextFormat struct {
+	Type   string         `json:"type"`
+	Name   string         `json:"name,omitempty"`
+	Schema map[string]any `json:"schema,omitempty"`
+	Strict bool           `json:"strict,omitempty"`
 }
 
 // WireReasoning carries the Responses reasoning effort.
@@ -64,7 +82,7 @@ var knownRequestFields = map[string]bool{
 	"tool_choice": true, "stream": true, "max_output_tokens": true,
 	"temperature": true, "top_p": true, "reasoning": true, "metadata": true,
 	"previous_response_id": true, "store": true, "stop": true,
-	"parallel_tool_calls": true,
+	"parallel_tool_calls": true, "text": true,
 }
 
 func warnUnknownFields(body []byte) {
@@ -118,6 +136,19 @@ func ParseRequest(body []byte) (*ir.ChatRequest, error) {
 	}
 	if w.Reasoning != nil && w.Reasoning.Summary != "" && w.Reasoning.Summary != "none" {
 		req.ReasoningSummary = w.Reasoning.Summary
+	}
+	if w.Text != nil && w.Text.Format != nil {
+		switch w.Text.Format.Type {
+		case "json_schema":
+			req.ResponseFormat = &ir.ResponseFormat{
+				Type:   "json_schema",
+				Name:   w.Text.Format.Name,
+				Schema: w.Text.Format.Schema,
+				Strict: w.Text.Format.Strict,
+			}
+		case "json_object":
+			req.ResponseFormat = &ir.ResponseFormat{Type: "json_object"}
+		}
 	}
 	if w.Instructions != "" {
 		req.Messages = append(req.Messages, ir.Message{Role: ir.RoleSystem, Content: []ir.ContentPart{{Kind: "text", Text: w.Instructions}}})

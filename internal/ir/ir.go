@@ -204,6 +204,22 @@ func NormalizeToolChoice(v any) (choice any, name string, disableParallel bool) 
 	}
 }
 
+// ResponseFormat is the normalized structured-output request. The three
+// ingress dialects name it differently (OpenAI response_format, Responses
+// text.format, Anthropic output_config.format); they all fold into this
+// shape. A driver that can honor it consumes it; every other driver ignores
+// it, so carrying it through IR does not change their behaviour.
+type ResponseFormat struct {
+	// Type is "json_schema" or "json_object".
+	Type string
+	// Name is the schema name for json_schema (OpenAI json_schema.name).
+	Name string
+	// Schema is the JSON schema for json_schema; nil for json_object.
+	Schema map[string]any
+	// Strict mirrors OpenAI's strict flag.
+	Strict bool
+}
+
 // ChatRequest is the normalized chat request.
 type ChatRequest struct {
 	Model      string
@@ -238,6 +254,11 @@ type ChatRequest struct {
 	// "auto"/"concise"/"detailed" ask the gateway to stream summary events;
 	// empty or "none" keeps the old drop-reasoning behaviour.
 	ReasoningSummary string
+
+	// ResponseFormat is the structured-output request, normalized from the
+	// ingress dialect. Qoder consumes it (StructuredOutput tool trick);
+	// other drivers keep their existing behaviour and ignore it.
+	ResponseFormat *ResponseFormat
 
 	// SessionKey drives sticky routing. The ingress derives it with a
 	// three-level fallback: explicit protocol metadata ids → cache_control

@@ -43,6 +43,21 @@ type ChatRequest struct {
 	ConversationID    string         `json:"conversation_id,omitempty"`
 	PromptCacheKey    string         `json:"prompt_cache_key,omitempty"`
 	Thinking          *WireThinking  `json:"thinking,omitempty"`
+	// ResponseFormat asks the model for JSON output. It used to be dropped at
+	// this struct (and logged as unknown); it now rides IR so Qoder's
+	// StructuredOutput trick can honor it. Other drivers still ignore it.
+	ResponseFormat *WireResponseFormat `json:"response_format,omitempty"`
+}
+
+// WireResponseFormat is OpenAI's response_format: {"type":"json_schema",
+// "json_schema":{"name":...,"schema":...,"strict":...}} or {"type":"json_object"}.
+type WireResponseFormat struct {
+	Type       string `json:"type"`
+	JSONSchema *struct {
+		Name   string         `json:"name"`
+		Schema map[string]any `json:"schema"`
+		Strict bool           `json:"strict,omitempty"`
+	} `json:"json_schema,omitempty"`
 }
 
 // StreamOptions mirrors OpenAI's include_usage.
@@ -134,6 +149,7 @@ var knownRequestFields = map[string]bool{
 	"stream_options": true, "reasoning_effort": true, "metadata": true,
 	"conversation_id": true, "prompt_cache_key": true, "thinking": true,
 	"parallel_tool_calls": true, "n": true, "logprobs": true, "top_logprobs": true,
+	"response_format": true,
 }
 
 // warnUnknownFields names the request keys this gateway cannot honour, so the
@@ -238,6 +254,7 @@ func ParseChatRequest(body []byte) (*ir.ChatRequest, error) {
 	if w.ParallelToolCalls != nil && !*w.ParallelToolCalls {
 		req.DisableParallel = true
 	}
+	req.ResponseFormat = responseFormatFromChat(w.ResponseFormat)
 	// Session identity, three-level fallback: explicit ids → cache_control
 	// marked part digest → system+first-user prefix digest. Model-independent
 	// so switching models inside a conversation keeps the binding.
@@ -252,6 +269,30 @@ func ParseChatRequest(body []byte) (*ir.ChatRequest, error) {
 		"include_usage": w.StreamOptions != nil && w.StreamOptions.IncludeUsage,
 	}
 	return req, nil
+}
+
+// responseFormatFromChat folds OpenAI's response_format into the IR shape.
+// An unknown type is ignored: the key stops being "unknown" for the log, but
+// it still changes nothing downstream.
+func responseFormatFromChat(rf *WireResponseFormat) *ir.ResponseFormat {
+	if rf == nil {
+		return nil
+	}
+	switch rf.Type {
+	case "json_schema":
+		if rf.JSONSchema == nil {
+			return nil
+		}
+		return &ir.ResponseFormat{
+			Type:   "json_schema",
+			Name:   rf.JSONSchema.Name,
+			Schema: rf.JSONSchema.Schema,
+			Strict: rf.JSONSchema.Strict,
+		}
+	case "json_object":
+		return &ir.ResponseFormat{Type: "json_object"}
+	}
+	return nil
 }
 
 // SessionKeyFrom extracts an explicit session identity from OpenAI-side

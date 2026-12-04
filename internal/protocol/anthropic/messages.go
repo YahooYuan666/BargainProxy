@@ -44,6 +44,17 @@ type Request struct {
 // picked arrived as the "high" fallback from 2026-10-10 onward.
 type WireOutputConfig struct {
 	Effort string `json:"effort,omitempty"`
+	// Format is Anthropic's structured output:
+	// {"type":"json_schema","schema":{...}} (no name/strict). Mapped into IR
+	// and consumed by Qoder; other drivers ignore it.
+	Format *WireFormat `json:"format,omitempty"`
+}
+
+// WireFormat is Anthropic's output_config.format.
+type WireFormat struct {
+	Type   string         `json:"type"`
+	Name   string         `json:"name,omitempty"`
+	Schema map[string]any `json:"schema,omitempty"`
 }
 
 // WireThinking is the Anthropic extended-thinking block.
@@ -145,6 +156,20 @@ func ParseMessagesRequest(body []byte) (*ir.ChatRequest, error) {
 			} else {
 				req.RequestedEffort = "high"
 			}
+		}
+	}
+
+	// Structured output (output_config.format) — independent of thinking.
+	if w.OutputConfig != nil && w.OutputConfig.Format != nil {
+		switch w.OutputConfig.Format.Type {
+		case "json_schema":
+			req.ResponseFormat = &ir.ResponseFormat{
+				Type:   "json_schema",
+				Name:   w.OutputConfig.Format.Name,
+				Schema: w.OutputConfig.Format.Schema,
+			}
+		case "json_object":
+			req.ResponseFormat = &ir.ResponseFormat{Type: "json_object"}
 		}
 	}
 
