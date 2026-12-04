@@ -156,6 +156,7 @@ func TestChatCompletionsStreaming(t *testing.T) {
 	sc := bufio.NewScanner(resp.Body)
 	var text string
 	var sawDone, sawUsage, sawFinish bool
+	step, finishAt, usageAt, usageChoices := 0, -1, -1, -1
 	for sc.Scan() {
 		line := sc.Text()
 		if !strings.HasPrefix(line, "data: ") {
@@ -166,6 +167,7 @@ func TestChatCompletionsStreaming(t *testing.T) {
 			sawDone = true
 			continue
 		}
+		step++
 		var chunk struct {
 			Choices []struct {
 				Delta struct {
@@ -184,10 +186,13 @@ func TestChatCompletionsStreaming(t *testing.T) {
 			text += c.Delta.Content
 			if c.FinishReason != nil {
 				sawFinish = true
+				finishAt = step
 			}
 		}
 		if chunk.Usage != nil && chunk.Usage.PromptTokens == 3 {
 			sawUsage = true
+			usageAt = step
+			usageChoices = len(chunk.Choices)
 		}
 	}
 	if text != "pong" {
@@ -198,6 +203,16 @@ func TestChatCompletionsStreaming(t *testing.T) {
 	}
 	if !sawUsage {
 		t.Fatal("include_usage requested but no usage chunk seen")
+	}
+	// OpenAI order: finish_reason chunk, then the usage-only chunk, then
+	// [DONE]. A usage chunk before the finish frame is the BP-375 bug.
+	if finishAt < 0 || usageAt < 0 || usageAt <= finishAt {
+		t.Fatalf("usage chunk order = finish@%d usage@%d, want usage after finish", finishAt, usageAt)
+	}
+	// Strict clients reject choices:[]; the usage frame carries one empty
+	// delta choice.
+	if usageChoices != 1 {
+		t.Fatalf("usage chunk choices = %d, want 1", usageChoices)
 	}
 }
 

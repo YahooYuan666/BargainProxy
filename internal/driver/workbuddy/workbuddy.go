@@ -2394,7 +2394,14 @@ func (d *Driver) refreshOnce(ctx context.Context, creds *Creds) ([]byte, error) 
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK {
-		// code 12153 = refresh token dead: only a re-login helps.
+		// code 12153 = refresh token dead: only a re-login helps. But an
+		// edge/APISIX HTML 401/403 says nothing about the credential — mark
+		// the token dead here and the panel sends the user to re-login for
+		// nothing (BP-375).
+		if (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) &&
+			(uperr.IsEdgeBlock(data) || looksLikeHTML(data)) {
+			return nil, uperr.EdgeBlocked(resp.StatusCode, "workbuddy refresh: edge blocked: %s", truncate(data, 200))
+		}
 		return nil, uperr.New(uperr.ClassAuth, resp.StatusCode, "workbuddy refresh: %s", truncate(data, 200))
 	}
 	var env struct {
@@ -2466,6 +2473,13 @@ func truncate(b []byte, n int) string {
 		return string(b)
 	}
 	return string(b[:n]) + "…"
+}
+
+// looksLikeHTML catches an edge/proxy error page that is not a credential
+// verdict (APISIX and friends answer 401/403 with HTML, not JSON).
+func looksLikeHTML(b []byte) bool {
+	t := strings.ToLower(strings.TrimSpace(string(b)))
+	return strings.HasPrefix(t, "<!doctype html") || strings.HasPrefix(t, "<html") || strings.Contains(t, "apisix")
 }
 
 // kimiRouted reports whether the routed upstream model is a Kimi/Moonshot

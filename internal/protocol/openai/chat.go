@@ -29,10 +29,14 @@ type ChatRequest struct {
 	Stream          bool           `json:"stream,omitempty"`
 	StreamOptions   *StreamOptions `json:"stream_options,omitempty"`
 	ReasoningEffort string         `json:"reasoning_effort,omitempty"`
-	Metadata        map[string]any `json:"metadata,omitempty"`
-	ConversationID  string         `json:"conversation_id,omitempty"`
-	PromptCacheKey  string         `json:"prompt_cache_key,omitempty"`
-	Thinking        *WireThinking  `json:"thinking,omitempty"`
+	// ParallelToolCalls is OpenAI's explicit switch. false must reach
+	// DisableParallel so an agent that needs serial tool rounds does not get
+	// a parallel batch it cannot execute.
+	ParallelToolCalls *bool          `json:"parallel_tool_calls,omitempty"`
+	Metadata          map[string]any `json:"metadata,omitempty"`
+	ConversationID    string         `json:"conversation_id,omitempty"`
+	PromptCacheKey    string         `json:"prompt_cache_key,omitempty"`
+	Thinking          *WireThinking  `json:"thinking,omitempty"`
 }
 
 // StreamOptions mirrors OpenAI's include_usage.
@@ -56,9 +60,10 @@ type WireMessage struct {
 	// Reasoning fields some clients send back on assistant turns (BP-159):
 	// DeepSeek/Grok Build use reasoning_content, WorkBuddy's own converter
 	// sets reasoning, and some SDKs wrap the text in reasoning_details.
-	ReasoningContent string          `json:"reasoning_content,omitempty"`
-	Reasoning        string          `json:"reasoning,omitempty"`
-	ReasoningDetails json.RawMessage `json:"reasoning_details,omitempty"`
+	ReasoningContent  string          `json:"reasoning_content,omitempty"`
+	Reasoning         string          `json:"reasoning,omitempty"`
+	ReasoningTextData string          `json:"reasoning_text,omitempty"`
+	ReasoningDetails  json.RawMessage `json:"reasoning_details,omitempty"`
 }
 
 // ReasoningText normalizes the three reasoning shapes into one text. The
@@ -70,6 +75,9 @@ func (m *WireMessage) ReasoningText() string {
 	}
 	if m.Reasoning != "" {
 		return m.Reasoning
+	}
+	if m.ReasoningTextData != "" {
+		return m.ReasoningTextData
 	}
 	if len(m.ReasoningDetails) == 0 {
 		return ""
@@ -119,6 +127,7 @@ var knownRequestFields = map[string]bool{
 	"max_completion_tokens": true, "stop": true, "stream": true,
 	"stream_options": true, "reasoning_effort": true, "metadata": true,
 	"conversation_id": true, "prompt_cache_key": true, "thinking": true,
+	"parallel_tool_calls": true,
 }
 
 // warnUnknownFields names the request keys this gateway cannot honour, so the
@@ -211,6 +220,9 @@ func ParseChatRequest(body []byte) (*ir.ChatRequest, error) {
 		req.Tools = append(req.Tools, ir.ToolDef{Name: t.Function.Name, Description: t.Function.Description, Parameters: t.Function.Parameters})
 	}
 	req.ToolChoice, req.ToolChoiceName, req.DisableParallel = ir.NormalizeToolChoice(w.ToolChoice)
+	if w.ParallelToolCalls != nil && !*w.ParallelToolCalls {
+		req.DisableParallel = true
+	}
 	// Session identity, three-level fallback: explicit ids → cache_control
 	// marked part digest → system+first-user prefix digest. Model-independent
 	// so switching models inside a conversation keeps the binding.
@@ -509,8 +521,12 @@ func RenderChunk(id, model string, created int64, delta *RespDelta, finish *stri
 }
 
 // RenderUsageChunk renders the final usage-only chunk (include_usage).
+// ChatGPT accepts choices:[] here, but strict OpenAI-compatible clients
+// (Google Antigravity style) reject a chunk with no choices; one empty delta
+// choice is the compatible shape upstream hubs converged on.
 func RenderUsageChunk(id, model string, created int64, u *Usage) *Chunk {
-	return &Chunk{ID: id, Object: "chat.completion.chunk", Created: created, Model: model, Choices: []Choice{}, Usage: u}
+	return &Chunk{ID: id, Object: "chat.completion.chunk", Created: created, Model: model,
+		Choices: []Choice{{Index: 0, Delta: &RespDelta{}}}, Usage: u}
 }
 
 // ErrorBody is the OpenAI error envelope.

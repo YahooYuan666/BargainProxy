@@ -1691,7 +1691,14 @@ var identityRewrites = []struct {
 	// masked separately below. The GLM casing rule normalizes "powered by
 	// the glm-5.3-flash model" to the accepted GLM-x form.
 	{regexp.MustCompile(`(?i)You are an AI agent,?[ ]+powered by DeepSeek[ ]+Harness\.?`), "You are an AI agent powered by a local coding harness."},
-	{regexp.MustCompile(`(?i)(powered by[ ]+)the (?:model[ ]+)?GLM-([A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*)`), "${1}the GLM-$2 model"},
+	// BP-375 (plugins/autoclaw 0.2.37, 5d71b84): the exact
+	// "You are a coding agent powered by the GLM-x model." sentence still
+	// 406s on GLM-5.4; the accepted form is "a local model".
+	{regexp.MustCompile(`(?i)You are a coding agent powered by (?:the )?GLM-[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)* model\.?`), "You are a coding agent powered by a local model."},
+	// Keep the trailing " model" inside the match: the old rule consumed only
+	// the version and left the original word behind, producing
+	// "the GLM-5.4 model model." (BP-375).
+	{regexp.MustCompile(`(?i)(powered by[ ]+)the (?:model[ ]+)?GLM-([A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*)(?:[ ]+model\b)?`), "${1}the GLM-$2 model"},
 	// BP-325 (2026-11-14): ZCode 3.18.2 qualifies the model with its provider
 	// pool — "You are powered by the model named
 	// account:bigmodel-start-plan/GLM-5.3-Flash." The BP-322 rule above needs

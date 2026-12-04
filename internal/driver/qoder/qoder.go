@@ -992,6 +992,9 @@ func irPayload(call driver.ChatCall) (map[string]any, error) {
 	if req.ToolChoice != nil {
 		payload["tool_choice"] = req.ToolChoice
 	}
+	if req.DisableParallel {
+		payload["parallel_tool_calls"] = false
+	}
 	if len(req.Stop) > 0 {
 		payload["stop"] = req.Stop
 	}
@@ -2445,7 +2448,12 @@ func classifyQoder(status int, body string) *uperr.Error {
 	// The business code inside the body decides before the HTTP status does.
 	code := qoderBodyCode(body)
 	if !quotaCodes[code] {
-		code = qoderQuotaFallback(body)
+		// Only replace with the fallback when it actually found a quota code;
+		// the old unconditional assignment erased every non-quota business
+		// code (406 included) before requestCodes could see it (BP-375).
+		if fb := qoderQuotaFallback(body); fb != "" {
+			code = fb
+		}
 	}
 	switch {
 	case quotaCodes[code]:
@@ -2471,6 +2479,15 @@ func classifyQoder(status int, body string) *uperr.Error {
 		}
 		return e
 	case requestCodes[code]:
+		if code == "406" {
+			// Qoder's 406 is a content-safety refusal (Qwen Code reads the
+			// same backend as content filtered). It is request-level: never
+			// rest the account; let the gateway surface the content-policy
+			// wording and try a sibling/channel.
+			e := uperr.New(uperr.ClassContentBlocked, 400, "qoder: content policy refused (406): %s", text)
+			e.Code = code
+			return e
+		}
 		e := uperr.New(uperr.ClassBadRequest, 400, "qoder: refused the request (%s): %s", code, text)
 		e.Code = code
 		return e
@@ -2478,6 +2495,10 @@ func classifyQoder(status int, body string) *uperr.Error {
 	switch {
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		return uperr.New(uperr.ClassAuth, status, "qoder: %s", text)
+	case status == 406:
+		e := uperr.New(uperr.ClassContentBlocked, 400, "qoder: content policy refused (406): %s", text)
+		e.Code = "406"
+		return e
 	case status >= 500:
 		return uperr.New(uperr.ClassTransport, status, "qoder: %s", text)
 	case status >= 400:

@@ -42,6 +42,10 @@ type StreamWriter struct {
 	textBuf   string
 	usage     *Usage
 	toolItems map[int]*toolItemState
+	// outputs accumulates closed items (message + function_call) so the
+	// terminal response object carries the full output list. OpenAI SDKs read
+	// get_final_response() from that event; an empty list is an empty answer.
+	outputs []any
 }
 
 // NewStreamWriter builds a stream writer.
@@ -226,6 +230,7 @@ func (s *StreamWriter) closeMessageItem() error {
 	if err := s.event("response.output_item.done", map[string]any{"output_index": 0, "item": item}); err != nil {
 		return err
 	}
+	s.outputs = append(s.outputs, item)
 	s.itemOpen = false
 	s.partOpen = false
 	return nil
@@ -280,6 +285,7 @@ func (s *StreamWriter) finish(incomplete bool) error {
 		}); err != nil {
 			return err
 		}
+		s.outputs = append(s.outputs, item)
 	}
 	if s.itemOpen {
 		if err := s.closeMessageItem(); err != nil {
@@ -295,6 +301,11 @@ func (s *StreamWriter) finish(incomplete bool) error {
 		event = "response.incomplete"
 	}
 	env := s.responseEnvelope(status)
+	outputs := s.outputs
+	if outputs == nil {
+		outputs = []any{}
+	}
+	env["output"] = outputs
 	if incomplete {
 		env["incomplete_details"] = map[string]any{"reason": "max_output_tokens"}
 	}
@@ -329,6 +340,11 @@ func (s *StreamWriter) FinishWithErrorCode(code, msg string) error {
 	}
 	_ = s.openMessageItemLocked()
 	env := s.responseEnvelope("failed")
+	outputs := s.outputs
+	if outputs == nil {
+		outputs = []any{}
+	}
+	env["output"] = outputs
 	env["error"] = map[string]any{"code": code, "message": msg}
 	if err := s.event("response.failed", map[string]any{"response": env}); err != nil {
 		return err

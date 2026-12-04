@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"bargainproxy/internal/ir"
 	"bargainproxy/internal/sessionfp"
@@ -27,9 +28,12 @@ type Request struct {
 	Temperature  *float64        `json:"temperature,omitempty"`
 	TopP         *float64        `json:"top_p,omitempty"`
 	Reasoning    *WireReasoning  `json:"reasoning,omitempty"`
-	Metadata     map[string]any  `json:"metadata,omitempty"`
-	PreviousID   string          `json:"previous_response_id,omitempty"`
-	Store        *bool           `json:"store,omitempty"`
+	// ParallelToolCalls mirrors OpenAI: false means the client cannot run
+	// parallel tool rounds. Carried into IR so serial-only agents keep serial.
+	ParallelToolCalls *bool          `json:"parallel_tool_calls,omitempty"`
+	Metadata          map[string]any `json:"metadata,omitempty"`
+	PreviousID        string         `json:"previous_response_id,omitempty"`
+	Store             *bool          `json:"store,omitempty"`
 	// Stop is the Responses `stop` field: a string or an array of strings.
 	// It used to be dropped entirely (BP-335, sub2api #8963), so an upstream
 	// that honours stop sequences returned the marker AND the text after it.
@@ -94,6 +98,9 @@ func ParseRequest(body []byte) (*ir.ChatRequest, error) {
 		req.Tools = append(req.Tools, ir.ToolDef{Name: t.Name, Description: t.Description, Parameters: t.Parameters})
 	}
 	req.ToolChoice, req.ToolChoiceName, req.DisableParallel = ir.NormalizeToolChoice(w.ToolChoice)
+	if w.ParallelToolCalls != nil && !*w.ParallelToolCalls {
+		req.DisableParallel = true
+	}
 	// Session identity, three-level fallback: explicit metadata ids →
 	// cache_control marked part digest → system/instructions + first-user
 	// prefix digest. Model-independent, so switching models mid-conversation
@@ -398,21 +405,26 @@ func Render(id, model string, createdAt int64, resp *ir.ChatResponse, outputText
 		out.Status = "incomplete"
 		out.IncompleteDetails = &IncompleteDetails{Reason: "max_output_tokens"}
 	}
-	msgItem := map[string]any{
-		"type":   "message",
-		"id":     "msg_" + id,
-		"status": "completed",
-		"role":   "assistant",
-		"content": []map[string]any{
-			{"type": "output_text", "text": outputText, "annotations": []any{}},
-		},
-	}
-	out.Output = append(out.Output, msgItem)
 	// BP-350 (magpie 33b04b64, #7565): a function_call with "name":"" is
 	// replayed by the client and 400s the turn — and every later turn of the
 	// session. Drop it; the reply then ends as an ordinary turn if nothing
 	// callable is left.
 	_, _, calls := ir.SplitNameless(resp.Message.ToolCalls)
+	// A tool-only turn has no assistant message. Appending an empty
+	// output_text item before the function_call items makes clients render an
+	// empty answer and is not what the Chat→Responses reference emits.
+	if outputText != "" || len(calls) == 0 {
+		msgItem := map[string]any{
+			"type":   "message",
+			"id":     "msg_" + id,
+			"status": "completed",
+			"role":   "assistant",
+			"content": []map[string]any{
+				{"type": "output_text", "text": outputText, "annotations": []any{}},
+			},
+		}
+		out.Output = append(out.Output, msgItem)
+	}
 	for _, tc := range calls {
 		out.Output = append(out.Output, map[string]any{
 			"type":      "function_call",
@@ -434,7 +446,25 @@ type ErrorBody struct {
 		Message string `json:"message"`
 		Type    string `json:"type"`
 		Code    any    `json:"code,omitempty"`
+		// A far quota wall is not a rate limit: the client must not sleep the
+		// whole Retry-After. OpenAI's usage-limit shape names the reset.
+		ResetsAt        int64 `json:"resets_at,omitempty"`
+		ResetsInSeconds int64 `json:"resets_in_seconds,omitempty"`
 	} `json:"error"`
+}
+
+// RenderRateLimit builds the "you hit your usage limit" envelope for a far
+// reset (BP-375).
+func RenderRateLimit(message string, resetAt time.Time) *ErrorBody {
+	e := RenderError("usage_limit_reached", message)
+	e.Error.Code = "insufficient_quota"
+	if !resetAt.IsZero() {
+		e.Error.ResetsAt = resetAt.Unix()
+		if d := int64(time.Until(resetAt).Seconds()); d > 0 {
+			e.Error.ResetsInSeconds = d
+		}
+	}
+	return e
 }
 
 // RenderError builds the error envelope.

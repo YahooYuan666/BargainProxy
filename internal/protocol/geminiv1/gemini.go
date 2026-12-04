@@ -10,6 +10,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"time"
 
 	"bargainproxy/internal/ir"
 	"bargainproxy/internal/sessionfp"
@@ -381,7 +382,27 @@ type ErrorBody struct {
 		Code    int    `json:"code"`
 		Message string `json:"message"`
 		Status  string `json:"status"`
+		// Gemini CLI only stops retrying a 429 that carries RetryInfo; without
+		// it a far quota wall is retried every few minutes (BP-375).
+		Details []map[string]any `json:"details,omitempty"`
 	} `json:"error"`
+}
+
+// RenderRateLimit builds a 429 with the google.rpc.RetryInfo detail a Gemini
+// client reads as the real wait.
+func RenderRateLimit(status int, state, message string, resetAt time.Time) *ErrorBody {
+	e := RenderError(status, state, message)
+	if !resetAt.IsZero() {
+		secs := int64(time.Until(resetAt).Seconds())
+		if secs < 1 {
+			secs = 1
+		}
+		e.Error.Details = []map[string]any{{
+			"@type":      "type.googleapis.com/google.rpc.RetryInfo",
+			"retryDelay": fmt.Sprintf("%ds", secs),
+		}}
+	}
+	return e
 }
 
 // RenderError builds a Google RPC error body.

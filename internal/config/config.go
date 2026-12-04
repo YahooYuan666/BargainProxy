@@ -2,6 +2,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -601,6 +602,9 @@ func Load(path string) (*Config, error) {
 		b, err := os.ReadFile(path)
 		switch {
 		case err == nil:
+			// Windows Notepad writes "UTF-8 with BOM"; json.Unmarshal rejects
+			// the BOM and the whole config looked corrupt.
+			b = bytes.TrimPrefix(b, []byte("\xef\xbb\xbf"))
 			if err := json.Unmarshal(b, cfg); err != nil {
 				return nil, fmt.Errorf("config: parse %s: %w", path, err)
 			}

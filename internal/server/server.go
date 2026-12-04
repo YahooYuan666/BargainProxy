@@ -438,14 +438,19 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request, req *ir.Chat
 		case ir.EvUsage:
 			u := *ev.Usage
 			lastUsage = &u
-			if includeUsage {
-				return send(openai.RenderUsageChunk(reqID, req.Model, created, openai.UsageFromIR(*ev.Usage)))
-			}
 			return nil
 		case ir.EvDone:
 			finish := openai.FinishReason(ev.Stop)
 			if err := send(openai.RenderChunk(reqID, req.Model, created, &openai.RespDelta{}, &finish)); err != nil {
 				return err
+			}
+			// OpenAI order: the finish_reason chunk comes first, then the
+			// usage-only chunk, then [DONE]. Sending usage inline before the
+			// finish frame made strict clients drop it or stop early.
+			if includeUsage && lastUsage != nil {
+				if err := send(openai.RenderUsageChunk(reqID, req.Model, created, openai.UsageFromIR(*lastUsage))); err != nil {
+					return err
+				}
 			}
 			_, err := lw.Write([]byte("data: [DONE]\n\n"))
 			return err
@@ -462,7 +467,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request, req *ir.Chat
 		return nil, err
 	}
 	if lastUsage != nil && includeUsage {
-		// already sent inline; nothing further
+		// already sent after the finish frame
 	}
 	return result, nil
 }

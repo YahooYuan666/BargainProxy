@@ -34,7 +34,7 @@ func TestBP322ScrubDSHBareWord(t *testing.T) {
 }
 
 func TestBP322GLMCasing(t *testing.T) {
-	in := "You are a coding agent powered by the glm-5.3-flash model."
+	in := "You are an agent powered by the glm-5.3-flash model."
 	out := scrubRefusedIdentity(in)
 	if !strings.Contains(out, "the GLM-5.3-flash model") {
 		t.Fatalf("lowercase model name must be normalized: %q", out)

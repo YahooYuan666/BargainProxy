@@ -24,7 +24,7 @@ func TestQuotaCodesAreHardCredit(t *testing.T) {
 }
 
 func TestRequestCodesStayBadRequest(t *testing.T) {
-	for _, code := range []string{"406", "416", "430", "80411", "80412", "100400", "100401", "100403"} {
+	for _, code := range []string{"416", "430", "80411", "80412", "100400", "100401", "100403"} {
 		body := `{"code":"` + code + `","message":"refused"}`
 		ue := classifyQoder(400, body)
 		if ue.Class != uperr.ClassBadRequest {

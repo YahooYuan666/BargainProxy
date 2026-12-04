@@ -183,14 +183,28 @@ func ApplyRetryAfter(e *uperr.Error, h http.Header) {
 	}
 	v := strings.TrimSpace(h.Get("Retry-After"))
 	if v == "" {
+		v = strings.TrimSpace(h.Get("Retry-After-Ms"))
+		if v == "" {
+			return
+		}
+		if ms, err := strconv.ParseFloat(v, 64); err == nil && ms >= 0 {
+			e.ResetAt = time.Now().Add(time.Duration(ms) * time.Millisecond)
+			e.RequestScoped = false
+			return
+		}
 		return
 	}
 	if secs, err := strconv.Atoi(v); err == nil && secs >= 0 {
 		e.ResetAt = time.Now().Add(time.Duration(secs) * time.Second)
+		// A bare 429 is only bare while there is no reset moment. The header
+		// is that moment, so the failure is account/window-scoped, not the
+		// single request the pool is allowed to cool once.
+		e.RequestScoped = false
 		return
 	}
 	if t, err := http.ParseTime(v); err == nil {
 		e.ResetAt = t
+		e.RequestScoped = false
 	}
 }
 

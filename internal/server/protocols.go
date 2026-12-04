@@ -276,7 +276,11 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 				// through made net/http send an EMPTY 200 (see the same fix on
 				// the Anthropic and Gemini ingresses).
 				withRetryAfter(w, status, err)
-				writeJSON(w, status, responses.RenderError(kindForClass(class), msg))
+				if reset, far := farReset(err); far && (status == 429 || status == 503) {
+					writeJSON(w, status, responses.RenderRateLimit(msg, reset))
+				} else {
+					writeJSON(w, status, responses.RenderError(kindForClass(class), msg))
+				}
 			}
 			logRow.Status, logRow.ErrorClass, logRow.DurationMs = statusOf(err), classOf(err), int(time.Since(start).Milliseconds())
 			s.gw.LogRequest(logRow)
@@ -310,6 +314,10 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 		// with anything else it resends the same oversized body.
 		if ue, ok := uperr.As(err); ok && ue.ContextOverflow {
 			writeJSON(w, status, responses.RenderContextOverflow(msg))
+			return
+		}
+		if reset, far := farReset(err); far && (status == 429 || status == 503) {
+			writeJSON(w, status, responses.RenderRateLimit(msg, reset))
 			return
 		}
 		writeJSON(w, status, openAIError(err))
@@ -423,7 +431,11 @@ func (s *Server) handleGeminiGenerate(w http.ResponseWriter, r *http.Request) {
 			} else {
 				// BP-327: nothing written yet — answer the honest status.
 				withRetryAfter(w, status, err)
-				writeJSON(w, status, geminiv1.RenderError(status, googleState(status), msg))
+				if reset, far := farReset(err); far && (status == 429 || status == 503) {
+					writeJSON(w, status, geminiv1.RenderRateLimit(status, googleState(status), msg, reset))
+				} else {
+					writeJSON(w, status, geminiv1.RenderError(status, googleState(status), msg))
+				}
 			}
 			logRow.Status, logRow.ErrorClass, logRow.DurationMs = status, class, int(time.Since(start).Milliseconds())
 			s.gw.LogRequest(logRow)
@@ -452,6 +464,10 @@ func (s *Server) handleGeminiGenerate(w http.ResponseWriter, r *http.Request) {
 		logRow.Status, logRow.ErrorClass, logRow.DurationMs = status, class, int(time.Since(start).Milliseconds())
 		s.gw.LogRequest(logRow)
 		withRetryAfter(w, status, err)
+		if reset, far := farReset(err); far && (status == 429 || status == 503) {
+			writeJSON(w, status, geminiv1.RenderRateLimit(status, googleState(status), msg, reset))
+			return
+		}
 		writeJSON(w, status, geminiv1.RenderError(status, googleState(status), msg))
 		return
 	}
@@ -558,6 +574,11 @@ func retryAfterSeconds(err error) int {
 func withRetryAfter(w http.ResponseWriter, status int, err error) {
 	if status != http.StatusTooManyRequests && status != http.StatusServiceUnavailable {
 		return
+	}
+	if _, far := farReset(err); far {
+		// The wait is a quota wall, not a throttle: tell OpenAI-compatible
+		// clients not to sleep the whole Retry-After and retry blindly.
+		w.Header().Set("X-Should-Retry", "false")
 	}
 	if ra := retryAfterSeconds(err); ra > 0 {
 		if ra > maxRetryAfterSeconds {
