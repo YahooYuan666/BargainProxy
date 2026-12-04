@@ -17,14 +17,20 @@ import (
 // ChatRequest is the wire shape of POST /v1/chat/completions (subset we
 // support: text, images, tools, reasoning effort, stream options).
 type ChatRequest struct {
-	Model           string         `json:"model"`
-	Messages        []WireMessage  `json:"messages"`
-	Tools           []WireTool     `json:"tools,omitempty"`
-	ToolChoice      any            `json:"tool_choice,omitempty"`
-	Temperature     *float64       `json:"temperature,omitempty"`
-	TopP            *float64       `json:"top_p,omitempty"`
-	MaxTokens       int            `json:"max_tokens,omitempty"`
-	MaxCompletion   int            `json:"max_completion_tokens,omitempty"`
+	Model         string        `json:"model"`
+	Messages      []WireMessage `json:"messages"`
+	Tools         []WireTool    `json:"tools,omitempty"`
+	ToolChoice    any           `json:"tool_choice,omitempty"`
+	Temperature   *float64      `json:"temperature,omitempty"`
+	TopP          *float64      `json:"top_p,omitempty"`
+	MaxTokens     int           `json:"max_tokens,omitempty"`
+	MaxCompletion int           `json:"max_completion_tokens,omitempty"`
+	// n / logprobs change the response SHAPE. This gateway serves one choice
+	// and cannot emit logprobs; silently collapsing n>1 to one choice is the
+	// inconsistency, so the ingress rejects them honestly.
+	N               *int           `json:"n,omitempty"`
+	Logprobs        *bool          `json:"logprobs,omitempty"`
+	TopLogprobs     *int           `json:"top_logprobs,omitempty"`
 	Stop            any            `json:"stop,omitempty"` // string | []string
 	Stream          bool           `json:"stream,omitempty"`
 	StreamOptions   *StreamOptions `json:"stream_options,omitempty"`
@@ -127,7 +133,7 @@ var knownRequestFields = map[string]bool{
 	"max_completion_tokens": true, "stop": true, "stream": true,
 	"stream_options": true, "reasoning_effort": true, "metadata": true,
 	"conversation_id": true, "prompt_cache_key": true, "thinking": true,
-	"parallel_tool_calls": true,
+	"parallel_tool_calls": true, "n": true, "logprobs": true, "top_logprobs": true,
 }
 
 // warnUnknownFields names the request keys this gateway cannot honour, so the
@@ -158,6 +164,15 @@ func ParseChatRequest(body []byte) (*ir.ChatRequest, error) {
 	var w ChatRequest
 	if err := json.Unmarshal(body, &w); err != nil {
 		return nil, fmt.Errorf("openai: parse request: %w", err)
+	}
+	if w.N != nil && *w.N > 1 {
+		return nil, fmt.Errorf("openai: n>1 is not supported (this gateway returns one choice); omit n or set n=1")
+	}
+	if w.Logprobs != nil && *w.Logprobs {
+		return nil, fmt.Errorf("openai: logprobs is not supported; omit it or set logprobs=false")
+	}
+	if w.TopLogprobs != nil && *w.TopLogprobs > 0 {
+		return nil, fmt.Errorf("openai: top_logprobs is not supported; omit it or set it to 0")
 	}
 	req := &ir.ChatRequest{
 		Model:           strings.TrimSpace(w.Model),

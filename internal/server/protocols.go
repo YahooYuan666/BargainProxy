@@ -248,6 +248,9 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 		lw, ka := newStreamKeepalive(w, "")
 		defer ka.Stop()
 		sw := responses.NewStreamWriter(lw, lw, reqID, req.Model)
+		if req.ReasoningSummary != "" {
+			sw.EnableReasoningSummary()
+		}
 		first := true
 		emit := func(ev ir.StreamEvent) error {
 			if first {

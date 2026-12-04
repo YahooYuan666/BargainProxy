@@ -42,6 +42,12 @@ type StreamWriter struct {
 	textBuf   string
 	usage     *Usage
 	toolItems map[int]*toolItemState
+	// reasoning enables the Responses reasoning-summary event surface. It is
+	// requested by `reasoning.summary`; without it EvThinking stays dropped.
+	reasoning     bool
+	reasoningOpen bool
+	reasoningDone bool
+	reasoningBuf  strings.Builder
 	// outputs accumulates closed items (message + function_call) so the
 	// terminal response object carries the full output list. OpenAI SDKs read
 	// get_final_response() from that event; an empty list is an empty answer.
@@ -51,6 +57,23 @@ type StreamWriter struct {
 // NewStreamWriter builds a stream writer.
 func NewStreamWriter(w io.Writer, flusher interface{ Flush() }, id, model string) *StreamWriter {
 	return &StreamWriter{w: w, flusher: flusher, id: id, model: model, created: time.Now().Unix(), toolItems: map[int]*toolItemState{}}
+}
+
+// EnableReasoningSummary turns EvThinking into the Responses reasoning-summary
+// event family. Call it only when the request carried reasoning.summary.
+func (s *StreamWriter) EnableReasoningSummary() { s.reasoning = true }
+
+// msgOutputIndex keeps the message after the reasoning item when a summary
+// was requested; without reasoning the old index 0 is preserved.
+func (s *StreamWriter) msgOutputIndex() int {
+	if s.reasoningOpen || s.reasoningDone {
+		return 1
+	}
+	return 0
+}
+
+func (s *StreamWriter) toolOutputIndex(toolIndex int) int {
+	return s.msgOutputIndex() + 1 + toolIndex
 }
 
 func toolItemID(index int, callID string) string {
@@ -110,15 +133,16 @@ func (s *StreamWriter) openMessageItem() error {
 	if err := s.ensureCreated(); err != nil {
 		return err
 	}
+	idx := s.msgOutputIndex()
 	item := map[string]any{
 		"type": "message", "id": "msg_" + s.id, "status": "in_progress",
 		"role": "assistant", "content": []any{},
 	}
-	if err := s.event("response.output_item.added", map[string]any{"output_index": 0, "item": item}); err != nil {
+	if err := s.event("response.output_item.added", map[string]any{"output_index": idx, "item": item}); err != nil {
 		return err
 	}
 	part := map[string]any{"type": "output_text", "text": "", "annotations": []any{}}
-	if err := s.event("response.content_part.added", map[string]any{"item_id": "msg_" + s.id, "output_index": 0, "content_index": 0, "part": part}); err != nil {
+	if err := s.event("response.content_part.added", map[string]any{"item_id": "msg_" + s.id, "output_index": idx, "content_index": 0, "part": part}); err != nil {
 		return err
 	}
 	s.itemOpen = true
@@ -126,7 +150,61 @@ func (s *StreamWriter) openMessageItem() error {
 	return nil
 }
 
-// Send routes one IR event into the Responses stream.
+// openReasoningItem opens the reasoning output item (output_index 0) and its
+// summary part before the assistant message. Idempotent.
+func (s *StreamWriter) openReasoningItem() error {
+	if s.reasoningOpen || s.reasoningDone {
+		return nil
+	}
+	if err := s.ensureCreated(); err != nil {
+		return err
+	}
+	item := map[string]any{
+		"type": "reasoning", "id": "rs_" + s.id, "summary": []any{},
+	}
+	if err := s.event("response.output_item.added", map[string]any{"output_index": 0, "item": item}); err != nil {
+		return err
+	}
+	part := map[string]any{"type": "summary_text", "text": ""}
+	if err := s.event("response.reasoning_summary_part.added", map[string]any{
+		"item_id": "rs_" + s.id, "output_index": 0, "summary_index": 0, "part": part,
+	}); err != nil {
+		return err
+	}
+	s.reasoningOpen = true
+	return nil
+}
+
+// closeReasoningItem emits the summary done events and stores the reasoning
+// item in the terminal output list.
+func (s *StreamWriter) closeReasoningItem() error {
+	if !s.reasoningOpen {
+		return nil
+	}
+	text := s.reasoningBuf.String()
+	if err := s.event("response.reasoning_summary_text.done", map[string]any{
+		"item_id": "rs_" + s.id, "output_index": 0, "summary_index": 0, "text": text,
+	}); err != nil {
+		return err
+	}
+	part := map[string]any{"type": "summary_text", "text": text}
+	if err := s.event("response.reasoning_summary_part.done", map[string]any{
+		"item_id": "rs_" + s.id, "output_index": 0, "summary_index": 0, "part": part,
+	}); err != nil {
+		return err
+	}
+	item := map[string]any{
+		"type": "reasoning", "id": "rs_" + s.id, "summary": []any{part},
+	}
+	if err := s.event("response.output_item.done", map[string]any{"output_index": 0, "item": item}); err != nil {
+		return err
+	}
+	s.outputs = append(s.outputs, item)
+	s.reasoningOpen = false
+	s.reasoningDone = true
+	return nil
+}
+
 func (s *StreamWriter) Send(ev ir.StreamEvent) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -142,22 +220,42 @@ func (s *StreamWriter) Send(ev ir.StreamEvent) error {
 		// can still land here, and stale tool items would then collide with
 		// the next attempt's indexes. Cheap to clear.
 		s.toolItems = map[int]*toolItemState{}
+		s.reasoningOpen = false
+		s.reasoningDone = false
+		s.reasoningBuf.Reset()
 		return nil
 	case ir.EvText:
+		if s.reasoningOpen {
+			if err := s.closeReasoningItem(); err != nil {
+				return err
+			}
+		}
 		if err := s.openMessageItem(); err != nil {
 			return err
 		}
 		s.textBuf += ev.Delta
 		return s.event("response.output_text.delta", map[string]any{
-			"item_id": "msg_" + s.id, "output_index": 0, "content_index": 0, "delta": ev.Delta,
+			"item_id": "msg_" + s.id, "output_index": s.msgOutputIndex(), "content_index": 0, "delta": ev.Delta,
 		})
 	case ir.EvThinking:
-		// Reasoning summaries are optional in the Responses protocol; we
-		// deliberately drop them to keep the event surface small.
-		return nil
+		if !s.reasoning || s.reasoningDone || s.itemOpen {
+			return nil
+		}
+		if err := s.openReasoningItem(); err != nil {
+			return err
+		}
+		s.reasoningBuf.WriteString(ev.Delta)
+		return s.event("response.reasoning_summary_text.delta", map[string]any{
+			"item_id": "rs_" + s.id, "output_index": 0, "summary_index": 0, "delta": ev.Delta,
+		})
 	case ir.EvToolStart:
 		if err := s.ensureCreated(); err != nil {
 			return err
+		}
+		if s.reasoningOpen {
+			if err := s.closeReasoningItem(); err != nil {
+				return err
+			}
 		}
 		if s.itemOpen {
 			if err := s.closeMessageItem(); err != nil {
@@ -195,7 +293,7 @@ func (s *StreamWriter) Send(ev ir.StreamEvent) error {
 		}
 		st.args.WriteString(ev.Delta)
 		return s.event("response.function_call_arguments.delta", map[string]any{
-			"item_id": st.itemID, "output_index": 1 + ev.ToolIndex, "delta": ev.Delta,
+			"item_id": st.itemID, "output_index": s.toolOutputIndex(ev.ToolIndex), "delta": ev.Delta,
 		})
 	case ir.EvUsage:
 		s.usage = usageFromIR(*ev.Usage)
@@ -212,14 +310,15 @@ func (s *StreamWriter) closeMessageItem() error {
 	if !s.itemOpen {
 		return nil
 	}
+	idx := s.msgOutputIndex()
 	if err := s.event("response.output_text.done", map[string]any{
-		"item_id": "msg_" + s.id, "output_index": 0, "content_index": 0, "text": s.textBuf,
+		"item_id": "msg_" + s.id, "output_index": idx, "content_index": 0, "text": s.textBuf,
 	}); err != nil {
 		return err
 	}
 	part := map[string]any{"type": "output_text", "text": s.textBuf, "annotations": []any{}}
 	if err := s.event("response.content_part.done", map[string]any{
-		"item_id": "msg_" + s.id, "output_index": 0, "content_index": 0, "part": part,
+		"item_id": "msg_" + s.id, "output_index": idx, "content_index": 0, "part": part,
 	}); err != nil {
 		return err
 	}
@@ -227,7 +326,7 @@ func (s *StreamWriter) closeMessageItem() error {
 		"type": "message", "id": "msg_" + s.id, "status": "completed",
 		"role": "assistant", "content": []any{part},
 	}
-	if err := s.event("response.output_item.done", map[string]any{"output_index": 0, "item": item}); err != nil {
+	if err := s.event("response.output_item.done", map[string]any{"output_index": idx, "item": item}); err != nil {
 		return err
 	}
 	s.outputs = append(s.outputs, item)
@@ -246,12 +345,17 @@ func (s *StreamWriter) announceToolItem(toolIndex int, st *toolItemState) error 
 		"type": "function_call", "id": st.itemID, "call_id": st.callID,
 		"name": st.name, "arguments": "", "status": "in_progress",
 	}
-	return s.event("response.output_item.added", map[string]any{"output_index": 1 + toolIndex, "item": item})
+	return s.event("response.output_item.added", map[string]any{"output_index": s.toolOutputIndex(toolIndex), "item": item})
 }
 
 func (s *StreamWriter) finish(incomplete bool) error {
 	if err := s.ensureCreated(); err != nil {
 		return err
+	}
+	if s.reasoningOpen {
+		if err := s.closeReasoningItem(); err != nil {
+			return err
+		}
 	}
 	// Close open tool items in output order: the done events carry the full
 	// call (name/call_id/arguments). Clients such as ZCode assemble their
@@ -272,7 +376,7 @@ func (s *StreamWriter) finish(incomplete bool) error {
 			callID = st.itemID
 		}
 		if err := s.event("response.function_call_arguments.done", map[string]any{
-			"item_id": st.itemID, "output_index": 1 + toolIdx, "arguments": args,
+			"item_id": st.itemID, "output_index": s.toolOutputIndex(toolIdx), "arguments": args,
 		}); err != nil {
 			return err
 		}
@@ -281,7 +385,7 @@ func (s *StreamWriter) finish(incomplete bool) error {
 			"name": st.name, "arguments": args, "status": "completed",
 		}
 		if err := s.event("response.output_item.done", map[string]any{
-			"output_index": 1 + toolIdx, "item": item,
+			"output_index": s.toolOutputIndex(toolIdx), "item": item,
 		}); err != nil {
 			return err
 		}
@@ -337,6 +441,9 @@ func (s *StreamWriter) FinishWithErrorCode(code, msg string) error {
 	defer s.mu.Unlock()
 	if s.completed {
 		return nil
+	}
+	if s.reasoningOpen {
+		_ = s.closeReasoningItem()
 	}
 	_ = s.openMessageItemLocked()
 	env := s.responseEnvelope("failed")

@@ -59,3 +59,28 @@ func TestBP375UsageChunkHasOneEmptyChoice(t *testing.T) {
 		t.Fatal("usage missing")
 	}
 }
+
+// BP-375: n>1 / logprobs / top_logprobs change the response shape, and a
+// gateway that can only return one choice must reject them instead of
+// silently collapsing them.
+func TestBP375RejectsUnsupportedShapeFields(t *testing.T) {
+	for _, body := range []string{
+		`{"model":"m","messages":[{"role":"user","content":"x"}],"n":2}`,
+		`{"model":"m","messages":[{"role":"user","content":"x"}],"logprobs":true}`,
+		`{"model":"m","messages":[{"role":"user","content":"x"}],"top_logprobs":3}`,
+	} {
+		if _, err := ParseChatRequest([]byte(body)); err == nil {
+			t.Fatalf("body %s must be rejected", body)
+		}
+	}
+	// Defaults and n=1 stay accepted.
+	for _, body := range []string{
+		`{"model":"m","messages":[{"role":"user","content":"x"}],"n":1}`,
+		`{"model":"m","messages":[{"role":"user","content":"x"}],"logprobs":false}`,
+		`{"model":"m","messages":[{"role":"user","content":"x"}],"top_logprobs":0}`,
+	} {
+		if _, err := ParseChatRequest([]byte(body)); err != nil {
+			t.Fatalf("body %s rejected: %v", body, err)
+		}
+	}
+}

@@ -9,6 +9,8 @@ package responses
 import (
 	"encoding/json"
 	"fmt"
+	"log"
+	"sort"
 	"strings"
 	"time"
 
@@ -42,7 +44,8 @@ type Request struct {
 
 // WireReasoning carries the Responses reasoning effort.
 type WireReasoning struct {
-	Effort string `json:"effort,omitempty"`
+	Effort  string `json:"effort,omitempty"`
+	Summary string `json:"summary,omitempty"`
 }
 
 // WireTool: Responses uses flat {"type":"function","name":...,"parameters":...}.
@@ -53,8 +56,38 @@ type WireTool struct {
 	Parameters  map[string]any `json:"parameters,omitempty"`
 }
 
+// knownRequestFields are the keys this ingress implements. Anything else is
+// dropped by encoding/json without a word; naming it in the log is how a
+// caller learns that text.format/include/truncation never left the gateway.
+var knownRequestFields = map[string]bool{
+	"model": true, "input": true, "instructions": true, "tools": true,
+	"tool_choice": true, "stream": true, "max_output_tokens": true,
+	"temperature": true, "top_p": true, "reasoning": true, "metadata": true,
+	"previous_response_id": true, "store": true, "stop": true,
+	"parallel_tool_calls": true,
+}
+
+func warnUnknownFields(body []byte) {
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(body, &raw) != nil {
+		return
+	}
+	var dropped []string
+	for k := range raw {
+		if !knownRequestFields[k] {
+			dropped = append(dropped, k)
+		}
+	}
+	if len(dropped) == 0 {
+		return
+	}
+	sort.Strings(dropped)
+	log.Printf("responses: ignoring request field(s) this gateway does not implement: %s", strings.Join(dropped, ", "))
+}
+
 // ParseRequest converts a Responses request into IR.
 func ParseRequest(body []byte) (*ir.ChatRequest, error) {
+	warnUnknownFields(body)
 	var w Request
 	if err := json.Unmarshal(body, &w); err != nil {
 		return nil, fmt.Errorf("responses: parse request: %w", err)
@@ -82,6 +115,9 @@ func ParseRequest(body []byte) (*ir.ChatRequest, error) {
 	}
 	if w.Reasoning != nil && w.Reasoning.Effort != "" {
 		req.RequestedEffort = w.Reasoning.Effort
+	}
+	if w.Reasoning != nil && w.Reasoning.Summary != "" && w.Reasoning.Summary != "none" {
+		req.ReasoningSummary = w.Reasoning.Summary
 	}
 	if w.Instructions != "" {
 		req.Messages = append(req.Messages, ir.Message{Role: ir.RoleSystem, Content: []ir.ContentPart{{Kind: "text", Text: w.Instructions}}})

@@ -234,6 +234,10 @@ type ChatRequest struct {
 
 	// RequestedEffort mirrors OpenAI reasoning_effort when supplied.
 	RequestedEffort string
+	// ReasoningSummary is the Responses `reasoning.summary` request. Only
+	// "auto"/"concise"/"detailed" ask the gateway to stream summary events;
+	// empty or "none" keeps the old drop-reasoning behaviour.
+	ReasoningSummary string
 
 	// SessionKey drives sticky routing. The ingress derives it with a
 	// three-level fallback: explicit protocol metadata ids → cache_control
