@@ -117,6 +117,42 @@ func (m *WireMessage) ReasoningText() string {
 	return ""
 }
 
+// ReasoningBlocks parses reasoning_details into replayable thinking blocks,
+// carrying each entry's signature. The Chat wire has no other field for a
+// Gemini thoughtSignature, so this is where a client sends it back.
+func (m *WireMessage) ReasoningBlocks() []ir.ThinkingBlock {
+	if len(m.ReasoningDetails) == 0 {
+		return nil
+	}
+	var details []struct {
+		Type      string `json:"type"`
+		Text      string `json:"text"`
+		Signature string `json:"signature"`
+	}
+	if json.Unmarshal(m.ReasoningDetails, &details) != nil {
+		return nil
+	}
+	var out []ir.ThinkingBlock
+	for _, d := range details {
+		if d.Text != "" || d.Signature != "" {
+			out = append(out, ir.ThinkingBlock{Text: d.Text, Signature: d.Signature})
+		}
+	}
+	return out
+}
+
+// hasThinkingSignature reports whether any block carries an upstream
+// signature. Without one, reasoning_details text keeps its old behaviour
+// (Reasoning only) instead of being replayed as a thinking block.
+func hasThinkingSignature(blocks []ir.ThinkingBlock) bool {
+	for _, b := range blocks {
+		if b.Signature != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // WireToolCall is an assistant tool call in wire form.
 type WireToolCall struct {
 	ID       string `json:"id"`
@@ -242,6 +278,14 @@ func ParseChatRequest(body []byte) (*ir.ChatRequest, error) {
 		msg.ToolCallID = m.ToolCallID
 		msg.ToolName = m.Name
 		msg.Reasoning = m.ReasoningText()
+		// A signature-bearing reasoning_details entry is a replayable thought
+		// block; ordinary reasoning text stays in Reasoning only (no driver
+		// behaviour change unless the upstream actually signed it).
+		if msg.Role == ir.RoleAssistant {
+			if blocks := m.ReasoningBlocks(); hasThinkingSignature(blocks) {
+				msg.Thinking = blocks
+			}
+		}
 		req.Messages = append(req.Messages, msg)
 	}
 	for _, t := range w.Tools {
@@ -444,18 +488,30 @@ type Choice struct {
 
 // RespMessage is the assistant message in non-streamed form.
 type RespMessage struct {
-	Role             string         `json:"role"`
-	Content          string         `json:"content,omitempty"`
-	ReasoningContent string         `json:"reasoning_content,omitempty"`
-	ToolCalls        []RespToolCall `json:"tool_calls,omitempty"`
+	Role             string            `json:"role"`
+	Content          string            `json:"content,omitempty"`
+	ReasoningContent string            `json:"reasoning_content,omitempty"`
+	ReasoningDetails []ReasoningDetail `json:"reasoning_details,omitempty"`
+	ToolCalls        []RespToolCall    `json:"tool_calls,omitempty"`
 }
 
 // RespDelta is the streaming delta shape.
 type RespDelta struct {
-	Role             string         `json:"role,omitempty"`
-	Content          string         `json:"content,omitempty"`
-	ReasoningContent string         `json:"reasoning_content,omitempty"`
-	ToolCalls        []RespToolCall `json:"tool_calls,omitempty"`
+	Role             string            `json:"role,omitempty"`
+	Content          string            `json:"content,omitempty"`
+	ReasoningContent string            `json:"reasoning_content,omitempty"`
+	ReasoningDetails []ReasoningDetail `json:"reasoning_details,omitempty"`
+	ToolCalls        []RespToolCall    `json:"tool_calls,omitempty"`
+}
+
+// ReasoningDetail is one reasoning_details entry. Signature carries the
+// upstream's opaque proof (Gemini thoughtSignature) so an OpenAI Chat client
+// can store it with the conversation and send it back on the next turn; the
+// Chat wire has no other field for it.
+type ReasoningDetail struct {
+	Type      string `json:"type"`
+	Text      string `json:"text,omitempty"`
+	Signature string `json:"signature,omitempty"`
 }
 
 // RespToolCall is the OpenAI tool_call render shape.
@@ -537,6 +593,13 @@ func RenderCompletion(id, model string, created int64, resp *ir.ChatResponse) *C
 	if resp.Thinking != "" {
 		msg.ReasoningContent = resp.Thinking
 	}
+	// The Gemini thoughtSignature has no field of its own on the Chat wire;
+	// reasoning_details is where an OpenAI-compatible client can carry it back.
+	if resp.ThinkingSignature != "" {
+		msg.ReasoningDetails = []ReasoningDetail{{
+			Type: "text", Text: resp.Thinking, Signature: resp.ThinkingSignature,
+		}}
+	}
 	for _, tc := range calls {
 		var rtc RespToolCall
 		rtc.ID = tc.ID
@@ -574,6 +637,15 @@ func RenderChunk(id, model string, created int64, delta *RespDelta, finish *stri
 		Model:   model,
 		Choices: []Choice{{Index: 0, Delta: delta, FinishReason: finish}},
 	}
+}
+
+// ReasoningDetailsDelta builds the one delta that carries a thinking signature
+// to a Chat client. It is emitted once, at the end of the stream, because the
+// signature is only known after the thought text has streamed.
+func ReasoningDetailsDelta(text, signature string) *RespDelta {
+	return &RespDelta{ReasoningDetails: []ReasoningDetail{{
+		Type: "text", Text: text, Signature: signature,
+	}}}
 }
 
 // RenderUsageChunk renders the final usage-only chunk (include_usage).

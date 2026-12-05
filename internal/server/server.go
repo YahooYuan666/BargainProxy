@@ -376,6 +376,11 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request, req *ir.Chat
 		includeUsage = v
 	}
 	var lastUsage *ir.Usage
+	// BP-375: the Chat wire has no signature field, so the signature is held
+	// until the turn ends and sent once as a reasoning_details delta. The
+	// thought text streams as reasoning_content meanwhile.
+	var thinkingBuf strings.Builder
+	thinkingSig := ""
 	// BP-350: tool indices whose EvToolStart carried no function name. Every
 	// later fragment on such an index belongs to the same unusable call and is
 	// suppressed with it (the client must never see a partial call either).
@@ -404,8 +409,12 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request, req *ir.Chat
 			d := &openai.RespDelta{Role: "assistant", Content: ev.Delta}
 			return send(openai.RenderChunk(reqID, req.Model, created, d, nil))
 		case ir.EvThinking:
+			thinkingBuf.WriteString(ev.Delta)
 			d := &openai.RespDelta{Role: "assistant", ReasoningContent: ev.Delta}
 			return send(openai.RenderChunk(reqID, req.Model, created, d, nil))
+		case ir.EvThinkingSignature:
+			thinkingSig = ev.Delta
+			return nil
 		case ir.EvToolStart:
 			// BP-350 (magpie 33b04b64, #7565): a call that names no function
 			// is unusable, and streaming it hands the client something it will
@@ -440,6 +449,12 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request, req *ir.Chat
 			lastUsage = &u
 			return nil
 		case ir.EvDone:
+			if thinkingSig != "" {
+				if err := send(openai.RenderChunk(reqID, req.Model, created,
+					openai.ReasoningDetailsDelta(thinkingBuf.String(), thinkingSig), nil)); err != nil {
+					return err
+				}
+			}
 			finish := openai.FinishReason(ev.Stop)
 			if err := send(openai.RenderChunk(reqID, req.Model, created, &openai.RespDelta{}, &finish)); err != nil {
 				return err
