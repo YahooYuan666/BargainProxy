@@ -43,6 +43,15 @@ type Request struct {
 	// Text carries the structured-output format (text.format). Only
 	// text.format is read; the rest of the block is not implemented.
 	Text *WireText `json:"text,omitempty"`
+	// Truncation asks the server to fit an over-long input. This gateway
+	// cannot truncate, so "auto" is refused honestly instead of silently
+	// sending the full input into a context-overflow error.
+	Truncation string `json:"truncation,omitempty"`
+	// Include asks for extra output fields (e.g. reasoning.encrypted_content).
+	// The gateway can produce none of them; they are named in the log rather
+	// than failing the request, because clients commonly send include
+	// unconditionally.
+	Include []string `json:"include,omitempty"`
 }
 
 // WireText is the Responses `text` block. Only `format` (structured output)
@@ -82,7 +91,7 @@ var knownRequestFields = map[string]bool{
 	"tool_choice": true, "stream": true, "max_output_tokens": true,
 	"temperature": true, "top_p": true, "reasoning": true, "metadata": true,
 	"previous_response_id": true, "store": true, "stop": true,
-	"parallel_tool_calls": true, "text": true,
+	"parallel_tool_calls": true, "text": true, "truncation": true, "include": true,
 }
 
 func warnUnknownFields(body []byte) {
@@ -149,6 +158,24 @@ func ParseRequest(body []byte) (*ir.ChatRequest, error) {
 		case "json_object":
 			req.ResponseFormat = &ir.ResponseFormat{Type: "json_object"}
 		}
+	}
+	// truncation=auto asks the server to trim an over-long input. This
+	// gateway does not do server-side truncation, and silently ignoring the
+	// request makes the caller blame the model for a context overflow. Refuse
+	// it plainly; truncation=disabled (the default) changes nothing.
+	switch strings.ToLower(strings.TrimSpace(w.Truncation)) {
+	case "", "disabled":
+	case "auto":
+		return nil, fmt.Errorf("responses: truncation=\"auto\" is not supported (this gateway does not truncate the input); send a shorter input or set truncation=\"disabled\"")
+	default:
+		return nil, fmt.Errorf("responses: invalid truncation %q (want \"auto\" or \"disabled\")", w.Truncation)
+	}
+	// include names extra OUTPUT fields (reasoning.encrypted_content,
+	// message.output_text.logprobs, file_search_call.results). The gateway
+	// produces none of them; name the loss in the log rather than failing the
+	// request, because clients commonly send include unconditionally.
+	if len(w.Include) > 0 {
+		log.Printf("responses: ignoring include entries this gateway cannot produce: %s", strings.Join(w.Include, ", "))
 	}
 	if w.Instructions != "" {
 		req.Messages = append(req.Messages, ir.Message{Role: ir.RoleSystem, Content: []ir.ContentPart{{Kind: "text", Text: w.Instructions}}})
