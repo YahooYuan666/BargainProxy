@@ -85,7 +85,7 @@ var modelSpecs = map[string]ModelSpec{
 	// enforced where it belongs — by that channel's upstream answer.
 	// Previously absent from this table, which made the gateway tell clients the
 	// model was text-only (field 2026-11-25).
-	"glm-5.4":       {ContextLen: 1000000, MaxOutput: 131072, InputModes: []string{"text", "image", "video", "pdf"}, Reasoning: []string{"low", "high", "max"}, ToolCall: true, Structured: true},
+	"glm-5.4":       {ContextLen: 1000000, MaxOutput: 32768, InputModes: []string{"text", "image", "video", "pdf"}, Reasoning: []string{"low", "high", "max"}, ToolCall: true, Structured: true},
 	"glm-5.3":       {ContextLen: 1000000, MaxOutput: 131072, InputModes: []string{"text"}, Reasoning: []string{"low", "high", "max"}, ToolCall: true, Structured: true},
 	"glm-5.3-flash": {ContextLen: 1000000, MaxOutput: 131072, InputModes: []string{"text", "image", "video", "pdf"}, Reasoning: []string{"low", "high", "max"}, ToolCall: true, Structured: true},
 	// glm-5.3-flashx-legal exists only on AutoClaw (no models.dev entry), so its
@@ -109,7 +109,7 @@ var modelSpecs = map[string]ModelSpec{
 	// that trusts the vendor figure overshoots the window and gets truncated.
 	"kimi-k3":       {ContextLen: 1048576, MaxOutput: 1048576, InputModes: []string{"text", "image", "video"}, Reasoning: []string{"low", "high", "max"}, ToolCall: true, Structured: true},
 	"kimi-k3-1":     {ContextLen: 1048576, MaxOutput: 1048576, InputModes: []string{"text", "image"}, Reasoning: []string{"low", "high", "max"}, ToolCall: true, Structured: true},
-	"kimi-k3.1-pro": {ContextLen: 1048576, MaxOutput: 1048576, InputModes: []string{"text", "image"}, Reasoning: []string{"low", "high", "max"}, ToolCall: true, Structured: true},
+	"kimi-k3.1-pro": {ContextLen: 1048576, MaxOutput: 32000, InputModes: []string{"text", "image"}, Reasoning: []string{"low", "high", "max"}, ToolCall: true, Structured: true},
 	"kimi-k2.7":     {ContextLen: 256000, MaxOutput: 262144, InputModes: []string{"text", "image", "video"}, ThinkingOff: true, ToolCall: true, Structured: true},
 	"kimi-k2.6":     {ContextLen: 256000, MaxOutput: 262144, InputModes: []string{"text", "image", "video"}, ThinkingOff: true, ToolCall: true, Structured: true},
 	"kimi-k2.5":     {ContextLen: 164000, MaxOutput: 262144, InputModes: []string{"text"}, ToolCall: true, Structured: true},
@@ -214,19 +214,27 @@ var modelSpecs = map[string]ModelSpec{
 
 	// --- Hy4 (混元4, workbuddy CN+global) ---
 	// The canonical ids /v1/models publishes are hy4 / hy4-flash; the upstream
-	// names the routes bind to are hy4std / hy4flash / hy4flash-free, which is
-	// what context.go keys on (300000, from workbuddy /v3/config
-	// contextWindow.defaultLength). Declared here under the CANONICAL ids so
-	// /v1/models finds them — the native names alone were not enough because
-	// ModelSpecFor is tried with the canonical id first and these routes carry
-	// several natives.
+	// names the routes bind to are hy4std / hy4flash / hy4flash-free. Declared
+	// here under the CANONICAL ids so /v1/models finds them — the native names
+	// alone were not enough because ModelSpecFor is tried with the canonical id
+	// first and these routes carry several natives.
+	//
+	// Context (2026-12-06): 960000, not the 300000 default. WorkBuddy's own
+	// window selector offers 300K / 600K / 960K (user screenshot 2026-12-06)
+	// and /v3/config declares maxInputTokens=960000; 300000 was only
+	// contextWindow.defaultLength. hy4 has a single pool (workbuddy), so the
+	// common value every pool can honour is that pool's ceiling: 960000.
+	//
+	// Output: 64000, the WorkBuddy per-channel ceiling (5.12.3 product
+	// snapshot). hy4 is not served by any other pool, so the common value is
+	// 64000 rather than the old 131072.
 	// Effort: hy4 answers reasoning_effort without error and returns a thinking
 	// block when thinking is enabled (MEASURED 2026-11-27: thinking enabled ->
 	// 1170 chars of reasoning for hy4, 933 for hy4-flash; reasoning_effort
 	// low/high both complete). workbuddy's lane speaks reasoning_effort, whose
 	// vocabulary is the CN pools' low|medium|high.
-	"hy4":       {ContextLen: 300000, MaxOutput: 131072, InputModes: []string{"text", "image"}, Reasoning: []string{"low", "medium", "high"}, ThinkingOff: true, ToolCall: true, Structured: true},
-	"hy4-flash": {ContextLen: 300000, MaxOutput: 131072, InputModes: []string{"text", "image"}, Reasoning: []string{"low", "medium", "high"}, ThinkingOff: true, ToolCall: true, Structured: true},
+	"hy4":       {ContextLen: 960000, MaxOutput: 64000, InputModes: []string{"text", "image"}, Reasoning: []string{"low", "medium", "high"}, ThinkingOff: true, ToolCall: true, Structured: true},
+	"hy4-flash": {ContextLen: 960000, MaxOutput: 64000, InputModes: []string{"text", "image"}, Reasoning: []string{"low", "medium", "high"}, ThinkingOff: true, ToolCall: true, Structured: true},
 
 	// --- Qwen4 / image ---
 	// qwen4-max is Qwen4's GA name (confirmed 2026-11-28 via qprobe -catalog on

@@ -1,0 +1,295 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "bargainproxy": {
+      "name": "BargainProxy",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:13140/v1",
+        "apiKey": "opencode"
+      },
+      "models": {
+        "deepseek-v4-pro": {
+          "name": "deepseek-v4-pro",
+          "limit": {
+            "context": 1000000,
+            "output": 393216
+          },
+          "capabilities": {
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "tools": true,
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "high",
+                "max"
+              ],
+              "toggle": true
+            }
+          }
+        },
+        "deepseek-v4.1-flash": {
+          "name": "deepseek-v4.1-flash",
+          "limit": {
+            "context": 1000000,
+            "output": 393216
+          },
+          "capabilities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "tools": true,
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "high",
+                "max"
+              ],
+              "toggle": true
+            }
+          }
+        },
+        "gemini-4-hydrogen": {
+          "name": "gemini-4-hydrogen"
+        },
+        "gemini-claude-opus-4-6-thinking": {
+          "name": "gemini-claude-opus-4-6-thinking"
+        },
+        "gemini-claude-sonnet-4-6": {
+          "name": "gemini-claude-sonnet-4-6"
+        },
+        "glm-5.3": {
+          "name": "glm-5.3",
+          "limit": {
+            "context": 1000000,
+            "output": 131072
+          },
+          "capabilities": {
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "tools": true,
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "high",
+                "max"
+              ]
+            }
+          }
+        },
+        "glm-5.3-flash": {
+          "name": "glm-5.3-flash",
+          "limit": {
+            "context": 1000000,
+            "output": 131072
+          },
+          "capabilities": {
+            "input": [
+              "text",
+              "image",
+              "video",
+              "pdf"
+            ],
+            "output": [
+              "text"
+            ],
+            "tools": true,
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "high",
+                "max"
+              ]
+            }
+          }
+        },
+        "glm-5.3-flashx": {
+          "name": "glm-5.3-flashx",
+          "limit": {
+            "context": 1000000,
+            "output": 131072
+          },
+          "capabilities": {
+            "input": [
+              "text",
+              "image",
+              "video",
+              "pdf"
+            ],
+            "output": [
+              "text"
+            ],
+            "tools": true,
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "high",
+                "max"
+              ]
+            }
+          }
+        },
+        "glm-5.3-flashx-legal": {
+          "name": "glm-5.3-flashx-legal",
+          "limit": {
+            "context": 307200,
+            "output": 131072
+          },
+          "capabilities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "tools": true,
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "high",
+                "max"
+              ]
+            }
+          }
+        },
+        "glm-5.4": {
+          "name": "glm-5.4",
+          "limit": {
+            "context": 1000000,
+            "output": 131072
+          },
+          "capabilities": {
+            "input": [
+              "text",
+              "image",
+              "video",
+              "pdf"
+            ],
+            "output": [
+              "text"
+            ],
+            "tools": true,
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "high",
+                "max"
+              ]
+            }
+          }
+        },
+        "hy4": {
+          "name": "hy4"
+        },
+        "hy4-flash": {
+          "name": "hy4-flash"
+        },
+        "kimi-k3.1-pro": {
+          "name": "kimi-k3.1-pro",
+          "limit": {
+            "context": 1048576,
+            "output": 1048576
+          },
+          "capabilities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "tools": true,
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "high",
+                "max"
+              ]
+            }
+          }
+        },
+        "qwen3.8-flash": {
+          "name": "qwen3.8-flash",
+          "limit": {
+            "context": 1000000,
+            "output": 131072
+          },
+          "capabilities": {
+            "input": [
+              "text",
+              "image",
+              "video"
+            ],
+            "output": [
+              "text"
+            ],
+            "tools": true,
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "xhigh"
+              ],
+              "toggle": true
+            }
+          }
+        },
+        "qwen3.8-max": {
+          "name": "qwen3.8-max",
+          "limit": {
+            "context": 1000000,
+            "output": 131072
+          },
+          "capabilities": {
+            "input": [
+              "text",
+              "image",
+              "video"
+            ],
+            "output": [
+              "text"
+            ],
+            "tools": true,
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "xhigh"
+              ],
+              "toggle": true
+            }
+          }
+        },
+        "qwen4-max-preview": {
+          "name": "qwen4-max-preview"
+        },
+        "gemini-3.1-flash-image": {
+          "name": "gemini-3.1-flash-image"
+        }
+      }
+    }
+  }
+}

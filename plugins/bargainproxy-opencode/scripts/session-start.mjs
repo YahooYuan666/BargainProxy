@@ -96,9 +96,9 @@ const ACCEPTED_EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"];
 const DEFAULT_EFFORTS = ["minimal", "low", "medium", "high"];
 
 // 网关自有模型的实测元数据（models.dev 没有这些 id，中性默认会把能力说小）。
-// 值来自上游 /v3/config 的一手目录（workbuddy CN+global，2026-11-23，BP-336）：
-//   contextWindow.defaultLength=300000 / maxOutputTokens=64000 / supportsImages=true /
-//   onlyReasoning 且 supportedEfforts 仅 high（canDisableThinking=false）。
+// 2026-12-06：网关 /v1/models 是权威来源，正常情况下 metadataFor() 会先读它；
+// 本表只是网关不可达时的兜底。hy4 上下文已按 WorkBuddy 的 300K/600K/960K
+// 选择器改为 960000（/v3/config maxInputTokens=960000，300000 只是默认展示长度）。
 // 这些模型每次同步都会按本表刷新已知字段，其余字段（含用户改过的）保留。
 const LOCAL_MODEL_METADATA = {
   // GLM 家族。网关的 modelSpecs（internal/config/modelspec.go）就是这些值的
@@ -110,8 +110,8 @@ const LOCAL_MODEL_METADATA = {
   "glm-5.3-flash": { contextWindow: 1000000, maxOutputTokens: 131072, supportsImage: true, efforts: ["low", "high", "max"] },
   "glm-5.3-flashx": { contextWindow: 1000000, maxOutputTokens: 131072, supportsImage: true, efforts: ["low", "high", "max"] },
   "glm-5.3-flashx-legal": { contextWindow: 307200, maxOutputTokens: 131072, supportsImage: true, efforts: ["low", "high", "max"] },
-  hy4: { contextWindow: 300000, maxOutputTokens: 64000, supportsImage: true, efforts: ["high"] },
-  "hy4-flash": { contextWindow: 300000, maxOutputTokens: 64000, supportsImage: true, efforts: ["high"] },
+  hy4: { contextWindow: 960000, maxOutputTokens: 64000, supportsImage: true, efforts: ["low", "medium", "high"] },
+  "hy4-flash": { contextWindow: 960000, maxOutputTokens: 64000, supportsImage: true, efforts: ["low", "medium", "high"] },
   // BP-340/341：Gemini 4 / Claude 的实测元数据，两个来源互证：
   //   - 反重力 App 的模型菜单：思考深度＝低/中/高/极高（low|medium|high|xhigh），
   //     没有 minimal（之前直连组声明 minimal 是错的）；
@@ -277,7 +277,16 @@ async function gatewayFamilies(gateway, apiKey) {
       }
     }
     if (inputs.length > 0 || ctx || out || efforts.length > 0) {
-      capability.set(id, { inputs, contextWindow: ctx, maxOutputTokens: out, efforts });
+      // structured_output is the gateway's model-level declaration. ZCode's
+      // own field is config.properties.supportsJsonSchemaOutput; the plugin
+      // must translate it or the capability stops at /v1/models.
+      capability.set(id, {
+        inputs,
+        contextWindow: ctx,
+        maxOutputTokens: out,
+        efforts,
+        structured: m?.structured_output === true,
+      });
     }
     const owner = String(m?.owned_by ?? "");
     // owned_by 是 "+" 连接的渠道清单（多渠道路由时形如 "qoder+trae+lobster"）。
@@ -330,6 +339,8 @@ function metadataFor(id, modelsDev, gatewayCap) {
       maxOutputTokens: gw.maxOutputTokens ?? DEFAULT_MAX_OUTPUT,
       supportsImage: gw.inputs.includes("image"),
       efforts: gw.efforts.length > 0 ? [...gw.efforts] : [...DEFAULT_EFFORTS],
+      structured: gw.structured === true,
+      fromGateway: true,
     };
   }
   const local = LOCAL_MODEL_METADATA[id];
@@ -337,7 +348,7 @@ function metadataFor(id, modelsDev, gatewayCap) {
     // efforts 缺省 = 中性默认档位（gemini-4-* 条目不声明档位：上游按账号档位
     // 裁决，官方 effort 枚举未在免费档文档化，不编造）。
     const efforts = Array.isArray(local.efforts) ? [...local.efforts] : [...DEFAULT_EFFORTS];
-    return { ...local, efforts };
+    return { ...local, efforts, structured: local.structured === true };
   }
   const raw = modelsDev ? pickModelMetaRaw(id, modelsDev) : null;
   const limit = raw?.limit ?? {};
@@ -346,7 +357,7 @@ function metadataFor(id, modelsDev, gatewayCap) {
   const maxOut = num(limit.output) ?? DEFAULT_MAX_OUTPUT;
   const inputs = Array.isArray(raw?.modalities?.input) ? raw.modalities.input.filter((s) => typeof s === "string") : [];
   const supportsImage = inputs.includes("image");
-  return { contextWindow: ctx, maxOutputTokens: maxOut, supportsImage, efforts: effortsFor(raw) };
+  return { contextWindow: ctx, maxOutputTokens: maxOut, supportsImage, efforts: effortsFor(raw), structured: raw?.structured_output === true };
 }
 
 /** reasoning_options → 思考档位阶梯（去掉上游不收的 off/none；与参考实现同口径）*/
@@ -569,7 +580,10 @@ function buildDoc(existing, base, apiKey, plan, metaFor, prevState, opts = {}) {
  * 其它键（用户写的隐藏字段 / 位置参数等）原样保留。未收录的模型直接返回原规则。
  */
 function refreshLocalMetadata(rule, id, meta) {
-  if (!LOCAL_MODEL_METADATA[id]) return rule;
+  // The gateway is authoritative for any model it declares, not only the
+  // hand-listed LOCAL_MODEL_METADATA ids. Before this, an existing DeepSeek
+  // rule was reused verbatim and never received supportsJsonSchemaOutput.
+  if (!meta.fromGateway && !LOCAL_MODEL_METADATA[id]) return rule;
   const out = JSON.parse(JSON.stringify(rule));
   const cfg = out.config && typeof out.config === "object" ? out.config : (out.config = {});
   const props = cfg.properties && typeof cfg.properties === "object" ? cfg.properties : (cfg.properties = {});
@@ -578,6 +592,10 @@ function refreshLocalMetadata(rule, id, meta) {
     ...(props.inputFormat && typeof props.inputFormat === "object" ? props.inputFormat : {}),
     supportsImage: meta.supportsImage,
   };
+  // ZCode's checkbox reads config.properties.supportsJsonSchemaOutput. The
+  // gateway's structured_output must be translated here or it stops at
+  // /v1/models (the DeepSeek box stayed empty for exactly this reason).
+  props.supportsJsonSchemaOutput = meta.structured === true;
   const specs = cfg.optionSpecs && typeof cfg.optionSpecs === "object" ? cfg.optionSpecs : (cfg.optionSpecs = {});
   specs.maxOutputTokens = {
     ...(specs.maxOutputTokens && typeof specs.maxOutputTokens === "object" ? specs.maxOutputTokens : {}),
@@ -597,6 +615,7 @@ function buildModelRule(providerId, id, meta) {
   const properties = {
     contextWindow: meta.contextWindow,
     inputFormat: { supportsImage: meta.supportsImage },
+    supportsJsonSchemaOutput: meta.structured === true,
   };
   const optionSpecs = {};
   const efforts = Array.isArray(meta?.efforts) ? meta.efforts : [];

@@ -19,6 +19,10 @@ import "testing"
 //
 //	models.dev: context 1000000, output 131072,
 //	            input [text, image, video, pdf], effort [low,high,max], tools
+//
+// Output is the COMMON value every pool can honour: AutoClaw publishes
+// 131072/307200 but WorkBuddy stops at 32768, so 32768 is what /v1/models
+// must say. A larger number would be silently clamped on the WorkBuddy leg.
 func TestGLM54SpecMatchesTheCatalog(t *testing.T) {
 	spec, ok := ModelSpecFor("glm-5.4", nil)
 	if !ok {
@@ -27,8 +31,8 @@ func TestGLM54SpecMatchesTheCatalog(t *testing.T) {
 	if spec.ContextLen != 1000000 {
 		t.Errorf("ContextLen = %d, want 1000000 (models.dev; AutoClaw's 1048576 is channel-only)", spec.ContextLen)
 	}
-	if spec.MaxOutput != 131072 {
-		t.Errorf("MaxOutput = %d, want 131072 (models.dev; AutoClaw's 307200 is channel-only)", spec.MaxOutput)
+	if spec.MaxOutput != 32768 {
+		t.Errorf("MaxOutput = %d, want 32768 (min across pools: WorkBuddy's ceiling)", spec.MaxOutput)
 	}
 	// All four modalities the model publishes. Declaring only text+image was
 	// the original defect; dropping video/pdf would be the same mistake again.
@@ -53,8 +57,8 @@ func TestGLM54ContextAndOutputTables(t *testing.T) {
 	if got, ok := ContextLength("glm-5.4"); !ok || got != 1000000 {
 		t.Fatalf("ContextLength(glm-5.4) = %d, %v; want 1000000, true", got, ok)
 	}
-	if got, ok := OutputLimit("glm-5.4"); !ok || got != 131072 {
-		t.Fatalf("OutputLimit(glm-5.4) = %d, %v; want 131072, true", got, ok)
+	if got, ok := OutputLimit("glm-5.4"); !ok || got != 32768 {
+		t.Fatalf("OutputLimit(glm-5.4) = %d, %v; want 32768, true (min across pools)", got, ok)
 	}
 }
 

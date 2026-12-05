@@ -54,7 +54,11 @@ import (
 // Discipline unchanged: a value is listed only when the ceiling is known. An
 // unlisted model is left untouched rather than given an invented limit
 // (不拉满伪装).
-var outputLimits = map[string]int{
+// outputLimitOverrides is the FALLBACK list for names that do not resolve
+// through modelSpecs + modelAliases. Since the 2026-12-06 consolidation the
+// canonical numbers live in modelSpecs; this table is only consulted when a
+// key is absent there. Do not add a canonical model here — add a spec row.
+var outputLimitOverrides = map[string]int{
 	// DeepSeek V4 family. models.dev official `deepseek` entries give 393216
 	// for v4-pro and v4-flash; v4.1-flash has no `deepseek` entry but the
 	// high-fidelity resellers (cortecs/requesty/neuralwatt) all register
@@ -66,7 +70,7 @@ var outputLimits = map[string]int{
 
 	// GLM-5.3 family: 131072 across every official entry (zai, zhipuai,
 	// zai-coding-plan, zhipuai-coding-plan, alibaba-cn, ...).
-	"glm-5.4":              131072, // models.dev 2026-11-23 (the model); AutoClaw serves 307200 on its channel only
+	"glm-5.4":              32768,  // min across pools: WorkBuddy's ceiling; AutoClaw serves 131072/307200 on its own channel only
 	"glm-5.3-flashx-legal": 131072, // same catalog read
 	"glm-5.3":              131072,
 	"glm-5.3-flash":        131072,
@@ -79,7 +83,7 @@ var outputLimits = map[string]int{
 	"kimi-k3": 1048576,
 	// BP-359: the two other K3 spellings the router serves. Same vendor figure.
 	"kimi-k3-1":     1048576,
-	"kimi-k3.1-pro": 1048576,
+	"kimi-k3.1-pro": 32000,
 	"kimi-k2.7":     262144,
 	"kimi-k2.6":     262144,
 	"kimi-k2.5":     262144,
@@ -144,6 +148,29 @@ var outputLimits = map[string]int{
 	"claude-sonnet-4-6": 64000,
 	"claude-opus-4-6":   64000,
 	"claude-opus-5.5":   64000,
+}
+
+// outputLimits is DERIVED from modelSpecs at init, with outputLimitOverrides
+// filling any name that does not resolve to a spec row. This is the lookup the
+// clamp actually uses; the numbers are edited in modelspec.go only.
+var outputLimits = map[string]int{}
+
+func init() {
+	for id, spec := range modelSpecs {
+		if spec.MaxOutput > 0 {
+			outputLimits[id] = spec.MaxOutput
+		}
+	}
+	for native, canonical := range modelAliases {
+		if spec, ok := modelSpecs[canonical]; ok && spec.MaxOutput > 0 {
+			outputLimits[native] = spec.MaxOutput
+		}
+	}
+	for id, limit := range outputLimitOverrides {
+		if _, ok := outputLimits[id]; !ok {
+			outputLimits[id] = limit
+		}
+	}
 }
 
 // OutputLimit returns the model's maximum output tokens. ok=false when the

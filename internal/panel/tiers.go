@@ -32,6 +32,7 @@ import (
 	"strings"
 	"time"
 
+	"bargainproxy/internal/config"
 	"bargainproxy/internal/model"
 	"bargainproxy/internal/router"
 )
@@ -459,6 +460,33 @@ func tiersAdmittedChannels() map[string]bool {
 	}
 }
 
+// reconcileTierSpecs overwrites each row's numeric/capability fields with the
+// single source (config.ModelSpecFor). The static catalog above is now a
+// billing/source list; its literal values drifted from modelspec
+// (kimi-k2.7 262144 vs 256000, minimax-m3 1048576 vs 512000). A model id maps
+// to many pools, and the number shown must be the common value every pool can
+// honour — that is exactly what modelspec carries. Unknown ids keep their
+// declared values (never invent).
+func reconcileTierSpecs(rows []tierRow) {
+	for i := range rows {
+		spec, ok := config.ModelSpecFor(rows[i].ID, nil)
+		if !ok {
+			continue
+		}
+		if spec.ContextLen > 0 {
+			rows[i].ContextLen = spec.ContextLen
+		}
+		if spec.MaxOutput > 0 {
+			rows[i].MaxOutput = spec.MaxOutput
+		}
+		if len(spec.InputModes) > 0 {
+			rows[i].InputModes = append([]string(nil), spec.InputModes...)
+		}
+		rows[i].ToolCall = spec.ToolCall
+		rows[i].Structured = spec.Structured
+	}
+}
+
 // handleTiers serves both catalogs for the panel page. Rows outside the final
 // route table are retired (the page hides them by default, with a toggle);
 // first-seen rows are new and always shown.
@@ -472,6 +500,8 @@ func (p *Panel) handleTiers(w http.ResponseWriter, r *http.Request) {
 	foreignChannels := map[string]bool{model.ChannelAntigravity: true}
 	domestic := mergeRouted(domesticCatalog(), routes, domesticChannels)
 	foreign := mergeRouted(foreignCatalog(), routes, foreignChannels)
+	reconcileTierSpecs(domestic)
+	reconcileTierSpecs(foreign)
 
 	seen, firstRun := p.tierSeen()
 	added := map[string]bool{}
