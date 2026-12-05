@@ -237,6 +237,7 @@ func (d *Driver) buildMessagesBody(call driver.ChatCall, creds *Creds) ([]byte, 
 	if tc := wbAnthropicToolChoice(req.ToolChoice, req.ToolChoiceName, req.DisableParallel); tc != nil {
 		body["tool_choice"] = tc
 	}
+	d.capMaxOutput(body, call)
 	return json.Marshal(body)
 }
 

@@ -802,6 +802,9 @@ func (d *Driver) buildBodyOpts(call driver.ChatCall, creds *Creds, opts bodyOpts
 	// prompt_cache_key injection (per-account stable key, panel parity).
 	prompt.InjectPromptCacheKey(body, creds.UID, sessionFromReq(req))
 
+	// The floor may have raised max_tokens; hold it at this channel's ceiling.
+	d.capMaxOutput(body, call)
+
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
@@ -831,6 +834,50 @@ func raiseMinBudget(body map[string]any, req *ir.ChatRequest, current int, gear,
 	body["max_tokens"] = raised
 	log.Printf("workbuddy: max_tokens %d → %d (effort=%s output floor: thinking shares this budget; the floor is a cap, not a target)",
 		current, raised, gear)
+}
+
+// workBuddyMaxOutput is the WorkBuddy upstream's per-model output ceiling,
+// pinned from the 5.12.3 desktop package's product snapshot (2026-12-06).
+// The global /v1/models figure is the MAX across channels (glm-5.4 is 131072
+// on AutoClaw, 32768 here), so the per-channel cap must be enforced where the
+// channel is known — in the driver, not in the global table.
+var workBuddyMaxOutput = map[string]int{
+	"hy4std":                 64000,
+	"hy4flash":               64000,
+	"hy4flash-free":          64000,
+	"hy4":                    64000, // canonical aliases
+	"hy4-flash":              64000,
+	"deepseek-v4.1-flash":    393216,
+	"deepseek-v4.1-flash-sg": 128000,
+	"glm-5.4":                32768,
+	"glm-5.3-flash":          131072,
+	"kimi-k3.1-pro":          32000,
+}
+
+// capMaxOutput holds max_tokens at the WorkBuddy model's real output ceiling.
+// A silent truncation is the failure this prevents: the client asks the
+// /v1/models max (max across channels), the WorkBuddy edge stops earlier, and
+// the short answer looks like the model's own.
+func (d *Driver) capMaxOutput(body map[string]any, call driver.ChatCall) {
+	limit, ok := workBuddyMaxOutput[call.UpstreamModel]
+	if !ok {
+		limit, ok = workBuddyMaxOutput[call.Request.Model]
+	}
+	if !ok {
+		return
+	}
+	switch v := body["max_tokens"].(type) {
+	case int:
+		if v > limit {
+			body["max_tokens"] = limit
+			log.Printf("workbuddy: clamped max_tokens %d → %d for %s (WorkBuddy output ceiling)", v, limit, call.UpstreamModel)
+		}
+	case float64:
+		if int(v) > limit {
+			body["max_tokens"] = limit
+			log.Printf("workbuddy: clamped max_tokens %d → %d for %s (WorkBuddy output ceiling)", int(v), limit, call.UpstreamModel)
+		}
+	}
 }
 
 // moveSystemToUser rewrites the conversation so the caller's system prompt is
