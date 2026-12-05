@@ -40,8 +40,18 @@ func TestBP225GlobalChatFingerprint(t *testing.T) {
 	if v := got.Get("User-Agent"); v != desktopUAGlobal {
 		t.Fatalf("global chat UA = %q, want %q", v, desktopUAGlobal)
 	}
-	if v := got.Get("X-IDE-Version"); v != "5.9.4" {
-		t.Fatalf("X-IDE-Version = %q, want 5.9.4", v)
+	if v := got.Get("X-IDE-Version"); v != clientVersionGlobal {
+		t.Fatalf("X-IDE-Version = %q, want %s", v, clientVersionGlobal)
+	}
+	// 2026-12-06: the 5.12.3 client-identity family on the international edge.
+	if v := got.Get("X-Client-Version"); v != clientVersionGlobal {
+		t.Fatalf("X-Client-Version = %q, want %s", v, clientVersionGlobal)
+	}
+	if v := got.Get("X-Client-Platform"); v != "windows" {
+		t.Fatalf("X-Client-Platform = %q, want windows", v)
+	}
+	if v := got.Get("X-Client-Product"); v != "workbuddy-ai" {
+		t.Fatalf("X-Client-Product = %q, want workbuddy-ai (international)", v)
 	}
 	if v := got.Get("X-Requested-With"); v != "XMLHttpRequest" {
 		t.Fatalf("chat X-Requested-With = %q, want XMLHttpRequest", v)

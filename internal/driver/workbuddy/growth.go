@@ -37,8 +37,12 @@ const (
 	// (official packet captures of both packages, 2026-10-22). Version segments
 	// are per realm — the two distributions ship on different cadences, so
 	// sending CN's number to the global edge does not match any real build.
-	desktopUA       = "WorkBuddy/" + clientVersionCN + " WorkBuddy/" + clientVersionCN + " CLI/" + cliVersionCN
-	desktopUAGlobal = "WorkBuddy/" + clientVersionGlobal + " workbuddy-ai/" + clientVersionGlobal + " CLI/" + cliVersionGlobal
+	desktopUA = "WorkBuddy/" + clientVersionCN + " WorkBuddy/" + clientVersionCN + " CLI/" + cliVersionCN
+	// 2026-12-06: a real 5.11.4 international capture is
+	// "workbuddy-ai/5.11.4 workbuddy-ai/5.11.4 CLI/2.176.0" — BOTH segments
+	// follow the distribution slug. The old first-segment WorkBuddy/ form was
+	// a stale shape, not a realm difference.
+	desktopUAGlobal = "workbuddy-ai/" + clientVersionGlobal + " workbuddy-ai/" + clientVersionGlobal + " CLI/" + cliVersionGlobal
 	// BP-158/BP-197: the shipped builds as of 2026-10-29 (magpie 74dcf40a
 	// diffed against both update feeds; the international numbers bumped by
 	// magpie 17114b5 + plugins b08a6c1 after the overseas feed pushed
@@ -50,10 +54,12 @@ const (
 	// has moved to 5.9.4 (package unpacked; /v2/update reports
 	// version=5.9.4, ideVersion 5.9.4, commit fa0a0901…) while CN stays
 	// 5.9.3 — the realms diverge again.
-	clientVersionCN     = "5.9.3"
-	clientVersionGlobal = "5.9.4"
-	cliVersionCN        = "2.165.0"
-	cliVersionGlobal    = "2.165.0"
+	// 2026-12-06: both distributions moved to 5.12.3, bundled CLI 2.181.0.
+	// The old 5.9.3 / 5.9.4 numbers plus CLI 2.165.0 were two majors stale.
+	clientVersionCN     = "5.12.3"
+	clientVersionGlobal = "5.12.3"
+	cliVersionCN        = "2.181.0"
+	cliVersionGlobal    = "2.181.0"
 	cliVersion          = cliVersionCN // legacy alias used by the growth/billing paths
 	// BP-225 (misakano 847deb10): the REST/RPC family (node fetch — /v2/report,
 	// /v3/config, growth/claim) wears a DIFFERENT UA from the chat SDK chain:

@@ -56,13 +56,16 @@ func TestChatSendsOfficialClientFingerprint(t *testing.T) {
 		"User-Agent":          desktopUA,
 		"X-CodeBuddy-Request": "1",
 		// The SKU segment, not the product name: the product lives in X-IDE-*.
-		"X-Product":       "SaaS",
-		"X-Agent-Purpose": "conversation",
-		"X-IDE-Name":      "WorkBuddy",
-		"X-IDE-Type":      "WorkBuddy",
-		"X-IDE-Version":   clientVersionCN,
-		"X-Agent-Type":    "main",
-		"X-Agent-Intent":  "craft",
+		"X-Product":         "SaaS",
+		"X-Agent-Purpose":   "conversation",
+		"X-IDE-Name":        "WorkBuddy",
+		"X-IDE-Type":        "WorkBuddy",
+		"X-IDE-Version":     clientVersionCN,
+		"X-Client-Version":  clientVersionCN,
+		"X-Client-Platform": "windows",
+		"X-Client-Product":  "WorkBuddy",
+		"X-Agent-Type":      "main",
+		"X-Agent-Intent":    "craft",
 	}
 	for k, v := range want {
 		if got.Get(k) != v {

@@ -1030,6 +1030,9 @@ func (d *Driver) parseStream(ctx context.Context, r io.Reader, call driver.ChatC
 				// prompt size — observed live on this upstream (BP-53).
 				PromptCacheHitTokens  *int `json:"prompt_cache_hit_tokens"`
 				PromptCacheMissTokens *int `json:"prompt_cache_miss_tokens"`
+				// Quota is the upstream's per-(account,model) 24h usage frame.
+				// Captured raw until its exact shape is pinned (BP-375).
+				Quota json.RawMessage `json:"quota"`
 			} `json:"usage"`
 		}
 		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
@@ -1106,6 +1109,9 @@ func (d *Driver) parseStream(ctx context.Context, r io.Reader, call driver.ChatC
 				if hit := chunk.Usage.PromptTokens - *chunk.Usage.PromptCacheMissTokens; hit > 0 {
 					usage.CachedInputTokens = hit
 				}
+			}
+			if chunk.Usage.Quota != nil {
+				log.Printf("workbuddy: usage.quota frame = %s", string(chunk.Usage.Quota))
 			}
 			gotUsage = true
 		}
@@ -1704,6 +1710,17 @@ func (d *Driver) applyClientFingerprint(req *http.Request, creds *Creds, call dr
 	req.Header.Set("X-IDE-Name", "WorkBuddy")
 	req.Header.Set("X-IDE-Type", "WorkBuddy")
 	req.Header.Set("X-IDE-Version", workBuddyClientVersion(global))
+	// 5.12.3 client-identity family (real 5.11.4 capture + 5.12.3 package):
+	// the desktop injects X-Client-Version/Platform/Product on top of X-IDE-*.
+	// The international product is "workbuddy-ai" (real capture); the CN
+	// build's applicationName is "WorkBuddy".
+	req.Header.Set("X-Client-Version", workBuddyClientVersion(global))
+	req.Header.Set("X-Client-Platform", "windows")
+	clientProduct := "WorkBuddy"
+	if global {
+		clientProduct = "workbuddy-ai"
+	}
+	req.Header.Set("X-Client-Product", clientProduct)
 	// BP-158/BP-197: WorkBuddy 5.9's desktop local transport announces the
 	// agent runtime. Originally only the CN build sent it (BP-158); the
 	// international feed has since moved to the same 5.9.3 build and sends
