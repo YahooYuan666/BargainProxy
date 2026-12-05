@@ -580,9 +580,22 @@ func (p *Pool) NextAvailable(channel, modelName string) (bool, time.Time) {
 }
 
 func (p *Pool) Acquire(ctx context.Context, channel, model, sessionKey string) (*Lease, error) {
+	return p.AcquireExcluding(ctx, channel, model, sessionKey, nil, false)
+}
+
+// AcquireExcluding is Acquire with the two knobs a sibling-account retry
+// needs:
+//
+//   - exclude: account IDs this request already paid for. The pool must not
+//     hand one back through the sticky binding or the candidate pick; a bound
+//     session sitting on an excluded account is dropped so the retry can move.
+//   - allowChannelBusy: ignore the channel+model capacity pause. An upstream
+//     queue-full event pauses the pair for follow-up requests, but THIS
+//     request still wants to ask a sibling account that may be free.
+func (p *Pool) AcquireExcluding(ctx context.Context, channel, model, sessionKey string, exclude map[string]bool, allowChannelBusy bool) (*Lease, error) {
 	deadline := p.params.Now().Add(p.params.MaxQueueWait)
 	for {
-		lease, err, retryable := p.tryAcquire(channel, model, sessionKey)
+		lease, err, retryable := p.tryAcquireExcluding(channel, model, sessionKey, exclude, allowChannelBusy)
 		if lease != nil {
 			return lease, nil
 		}
@@ -692,6 +705,16 @@ func (p *Pool) poolHolderNickname(channel string) string {
 }
 
 func (p *Pool) tryAcquire(channel, modelName, sessionKey string) (*Lease, error, bool) {
+	return p.tryAcquireExcluding(channel, modelName, sessionKey, nil, false)
+}
+
+// accountExcluded reports whether this request already paid for the account.
+// A nil/empty set excludes nothing.
+func accountExcluded(exclude map[string]bool, id string) bool {
+	return len(exclude) > 0 && exclude[id]
+}
+
+func (p *Pool) tryAcquireExcluding(channel, modelName, sessionKey string, exclude map[string]bool, allowChannelBusy bool) (*Lease, error, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := p.params.Now()
@@ -711,11 +734,14 @@ func (p *Pool) tryAcquire(channel, modelName, sessionKey string) (*Lease, error,
 	// Upstream capacity pause: while the channel+model pair is paused after a
 	// queue-full event, fail fast instead of sending another request into the
 	// same full queue (per-account state is untouched — this is a wait, not
-	// a cooldown).
-	if until, ok := p.channelBusyUntilLocked(channel, modelName, now); ok {
-		log.Printf("pool: %s/%s paused until %s after an upstream capacity event; refusing without dispatch",
-			channel, modelName, until.Format(time.RFC3339))
-		return nil, &ErrNoCapacity{Channel: channel, EarliestReset: until, HadCandidatesOnly: true}, false
+	// a cooldown). A sibling-account retry bypasses it: the pause was recorded
+	// by the SAME request's failed account, and the sibling may be free.
+	if !allowChannelBusy {
+		if until, ok := p.channelBusyUntilLocked(channel, modelName, now); ok {
+			log.Printf("pool: %s/%s paused until %s after an upstream capacity event; refusing without dispatch",
+				channel, modelName, until.Format(time.RFC3339))
+			return nil, &ErrNoCapacity{Channel: channel, EarliestReset: until, HadCandidatesOnly: true}, false
+		}
 	}
 
 	// 1. Sticky binding: a bound conversation keeps its account. The binding
@@ -734,6 +760,7 @@ func (p *Pool) tryAcquire(channel, modelName, sessionKey string) (*Lease, error,
 			// swapped out just because its rest ended moments ago.
 			switch {
 			case a == nil,
+				accountExcluded(exclude, a.ID),
 				p.admissionLocked(a, modelName, now) == AdmitNone,
 				p.floorBlockedLocked(a, modelName, now),
 				// Staying is only worth it while the vendor's cache of this
@@ -806,6 +833,9 @@ func (p *Pool) tryAcquire(channel, modelName, sessionKey string) (*Lease, error,
 		if a == nil || a.Disabled || a.Paused {
 			continue
 		}
+		if accountExcluded(exclude, a.ID) {
+			continue // this request already paid for this account
+		}
 		if a.Realm == "global" && !p.globalEnabled {
 			continue // workbuddy international switch is off (default)
 		}
@@ -852,7 +882,7 @@ func (p *Pool) tryAcquire(channel, modelName, sessionKey string) (*Lease, error,
 			}
 			return nil, &ErrChannelBusy{Channel: channel, Account: p.poolHolderNickname(channel)}, false
 		}
-		if p.hasHealthyButBusy(channel, modelName, now) {
+		if p.hasHealthyButBusy(channel, modelName, now, exclude) {
 			return nil, nil, true // bounded wait for a slot
 		}
 		until := p.earliestReset(channel, modelName, now)
@@ -947,10 +977,13 @@ func (p *Pool) leastHeldLocked(channel string, candidates []*model.Account, now 
 
 // hasHealthyButBusy reports whether some account would be usable except for
 // its in-flight limit. Callers must hold the lock.
-func (p *Pool) hasHealthyButBusy(channel, modelName string, now time.Time) bool {
+func (p *Pool) hasHealthyButBusy(channel, modelName string, now time.Time, exclude map[string]bool) bool {
 	for _, id := range p.byChan[channel] {
 		a := p.accounts[id]
 		if a == nil || a.Disabled || a.Paused {
+			continue
+		}
+		if accountExcluded(exclude, a.ID) {
 			continue
 		}
 		if now.Before(a.AccountCooldownUntil) {

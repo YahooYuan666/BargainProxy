@@ -893,6 +893,25 @@ func isNoResponseFailure(ue *uperr.Error) bool {
 	return false
 }
 
+// siblingFirst reports whether a failure class should first try another
+// account of the SAME channel before cascading to a different channel.
+//
+// Qoder's 406 "session blocked" and 10605 "queue busy" are per-account
+// states: one account refuses or sits in a full queue while its sibling can
+// serve the turn. Every other channel keeps the historical contract
+// (non-rotatable => cascade), because there the refusal is usually the
+// upstream's own surface or a per-egress blacklist.
+func siblingFirst(channel, class string) bool {
+	if channel != model.ChannelQoder {
+		return false
+	}
+	switch class {
+	case uperr.ClassContentBlocked, uperr.ClassUpstreamBusy:
+		return true
+	}
+	return false
+}
+
 // isRepeatPenaltyFree reports whether a SECOND dispatch of the same account
 // within one binding would just repeat the same wall (BP-311).
 //
@@ -1173,7 +1192,21 @@ func (g *Gateway) executeBinding(ctx context.Context, binding router.Binding, re
 		// request that waited 25s for a slot still gets the full prefill
 		// budget (2026-10-18 cascade: WorkBuddy/AutoClaw looked dead because
 		// their window expired while queued behind busy accounts).
-		lease, err := g.pool.Acquire(ctx, binding.Channel, req.Model, req.SessionKey)
+		// BP-375d: a Qoder refusal that is per-ACCOUNT (406 content block,
+		// 10605 queue-busy) asks the SAME channel's sibling account before
+		// cascading. The failed account is excluded so the pool cannot hand
+		// it back; the channel pause recorded by that failure is ignored for
+		// this retry, since the sibling may be free.
+		lastClass := ""
+		if lastUE != nil {
+			lastClass = lastUE.Class
+		}
+		siblingRetry := siblingFirst(binding.Channel, lastClass)
+		var excludeTried map[string]bool
+		if siblingRetry {
+			excludeTried = tried
+		}
+		lease, err := g.pool.AcquireExcluding(ctx, binding.Channel, req.Model, req.SessionKey, excludeTried, siblingRetry)
 		if err != nil {
 			// Prefer the concrete failure from the previous attempt over the
 			// pool-level "no account available": the client learns WHY (e.g.
@@ -1827,6 +1860,14 @@ func (g *Gateway) executeBinding(ctx context.Context, binding router.Binding, re
 			g.pool.UnbindSession(binding.Channel, req.SessionKey)
 		}
 		if !uperr.Rotatable(ue.Class) {
+			if siblingFirst(binding.Channel, ue.Class) {
+				// Per-account refusal: keep the failed account out of the
+				// pool's pick and try a sibling of this same channel. When no
+				// untried sibling is left, AcquireExcluding returns no
+				// capacity and this function returns lastErr, which the
+				// binding loop cascades.
+				continue
+			}
 			// Do not rotate accounts within THIS binding — but a downstream
 			// channel is a different upstream whose content inspection may
 			// accept what this one rejected. Return to the binding loop, which
