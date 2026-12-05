@@ -148,6 +148,18 @@ func toReqParts(parts []ir.ContentPart) []reqPart {
 	return out
 }
 
+// firstTextSignature returns the opaque signature carried by the first text
+// part, so a replayed answer text keeps the upstream's proof. Empty when the
+// provider issued none.
+func firstTextSignature(parts []ir.ContentPart) string {
+	for _, p := range parts {
+		if p.Kind == "text" && p.Signature != "" {
+			return p.Signature
+		}
+	}
+	return ""
+}
+
 // buildContents maps the normalized conversation onto Gemini contents.
 // History thinking replays ONLY when the upstream signed it — an unsigned
 // thought part is a guess this API never asked for (BP-69 vocabulary).
@@ -171,7 +183,11 @@ func buildContents(req *ir.ChatRequest) (contents []reqContent, sysParts []reqPa
 				}
 			}
 			if t := textOf(msg.Content); t != "" {
-				parts = append(parts, reqPart{Text: t})
+				p := reqPart{Text: t}
+				if sig := firstTextSignature(msg.Content); sig != "" {
+					p.ThoughtSignature = sig
+				}
+				parts = append(parts, p)
 			}
 			for _, tc := range msg.ToolCalls {
 				// BP-356 (CLIProxyAPI c975104f/f7137853): a non-object or
@@ -322,9 +338,10 @@ func buildPayload(req *ir.ChatRequest, upstreamModel string) ([]byte, error) {
 type frameCandidate struct {
 	Content struct {
 		Parts []struct {
-			Text         string `json:"text"`
-			Thought      bool   `json:"thought"`
-			FunctionCall *struct {
+			Text             string `json:"text"`
+			Thought          bool   `json:"thought"`
+			ThoughtSignature string `json:"thoughtSignature"`
+			FunctionCall     *struct {
 				Name string         `json:"name"`
 				Args map[string]any `json:"args"`
 			} `json:"functionCall"`
@@ -469,6 +486,7 @@ func (d *Driver) Stream(ctx context.Context, call driver.ChatCall, emit driver.E
 		usage             ir.Usage
 		gotUsage, term    bool
 		stop              ir.StopReason
+		thinkSig, textSig string
 	)
 	// maxSSELine guards against unbounded SSE lines (a frame carrying a fat
 	// functionCall must not split — same ceiling the antigravity plane uses).
@@ -520,11 +538,20 @@ func (d *Driver) Stream(ctx context.Context, call driver.ChatCall, emit driver.E
 				switch {
 				case part.Text != "" && part.Thought:
 					thinkBuf.WriteString(part.Text)
+					if part.ThoughtSignature != "" {
+						thinkSig = part.ThoughtSignature
+						if err := emit(ir.StreamEvent{Kind: ir.EvThinkingSignature, Delta: part.ThoughtSignature}); err != nil {
+							return nil, err
+						}
+					}
 					if err := emit(ir.StreamEvent{Kind: ir.EvThinking, Delta: part.Text}); err != nil {
 						return nil, err
 					}
 				case part.Text != "":
 					textBuf.WriteString(part.Text)
+					if part.ThoughtSignature != "" {
+						textSig = part.ThoughtSignature
+					}
 					if err := emit(ir.StreamEvent{Kind: ir.EvText, Delta: part.Text}); err != nil {
 						return nil, err
 					}
@@ -597,8 +624,9 @@ func (d *Driver) Stream(ctx context.Context, call driver.ChatCall, emit driver.E
 	if stop == "" {
 		stop = ir.StopEnd
 	}
-	out.Message.Content = []ir.ContentPart{{Kind: "text", Text: textBuf.String()}}
+	out.Message.Content = []ir.ContentPart{{Kind: "text", Text: textBuf.String(), Signature: textSig}}
 	out.Thinking = thinkBuf.String()
+	out.ThinkingSignature = thinkSig
 	out.Message.ToolCalls = toolCalls
 	out.StopReason = stop
 	out.Usage = usage

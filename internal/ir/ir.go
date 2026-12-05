@@ -18,8 +18,13 @@ const (
 
 // ContentPart is one element of a message. Kind is "text" or "image".
 type ContentPart struct {
-	Kind      string `json:"kind"` // "text" | "image"
-	Text      string `json:"text,omitempty"`
+	Kind string `json:"kind"` // "text" | "image"
+	Text string `json:"text,omitempty"`
+	// Signature is the upstream's opaque thought_signature attached to a
+	// TEXT part (Gemini thought / answer text). Empty when the provider
+	// issued none. Thinking-block signatures live on ThinkingBlock; this
+	// slot is for the signature that rides on the text part itself.
+	Signature string `json:"signature,omitempty"`
 	ImageMIME string `json:"image_mime,omitempty"` // e.g. image/png
 	ImageB64  string `json:"image_b64,omitempty"`  // base64 payload without data: prefix
 }
