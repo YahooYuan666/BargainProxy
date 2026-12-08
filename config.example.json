@@ -210,12 +210,6 @@
       "priority": 10
     },
     {
-      "canonical": "hy4",
-      "channel": "workbuddy",
-      "upstream_model": "hy4flash-free",
-      "priority": 10
-    },
-    {
       "canonical": "hy4-flash",
       "channel": "workbuddy",
       "upstream_model": "hy4flash-free",

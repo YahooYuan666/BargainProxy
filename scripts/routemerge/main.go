@@ -14,6 +14,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"os"
 	"time"
 
 	"bargainproxy/internal/config"
@@ -26,10 +27,11 @@ func main() {
 	cfgPath := flag.String("config", "config.json", "path to config.json")
 	rowsJSON := flag.String("rows", "", "JSON array of router.Row to merge")
 	deleteJSON := flag.String("delete", "", "JSON array of router.Row to delete (match model+channel+upstream_model)")
+	deleteFile := flag.String("delete-file", "", "path to a JSON file of router.Row to delete")
 	dump := flag.Bool("dump", false, "print the current model_routes JSON and exit")
 	flag.Parse()
-	if !*dump && *rowsJSON == "" && *deleteJSON == "" {
-		log.Fatal("rows, delete, or dump required")
+	if !*dump && *rowsJSON == "" && *deleteJSON == "" && *deleteFile == "" {
+		log.Fatal("rows, delete, delete-file, or dump required")
 	}
 	var add, del []router.Row
 	if *rowsJSON != "" {
@@ -40,6 +42,15 @@ func main() {
 	if *deleteJSON != "" {
 		if err := json.Unmarshal([]byte(*deleteJSON), &del); err != nil {
 			log.Fatalf("delete: %v", err)
+		}
+	}
+	if *deleteFile != "" {
+		b, err := os.ReadFile(*deleteFile)
+		if err != nil {
+			log.Fatalf("delete-file: %v", err)
+		}
+		if err := json.Unmarshal(b, &del); err != nil {
+			log.Fatalf("delete-file: %v", err)
 		}
 	}
 	cfg, err := config.Load(*cfgPath)
