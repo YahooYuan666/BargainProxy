@@ -33,6 +33,7 @@ import (
 	"unicode"
 
 	"bargainproxy/internal/config"
+	"bargainproxy/internal/deviceproof"
 	"bargainproxy/internal/driver"
 	"bargainproxy/internal/driver/streamx"
 	"bargainproxy/internal/httpx"
@@ -1372,8 +1373,8 @@ func classifyBusiness(code int, msg string) *uperr.Error {
 		e.Code = fmt.Sprint(code)
 		e.ResetAt = time.Now().Add(30 * time.Minute)
 		return e
-	case 1005, 4008, 4011:
-		// The plan-entitlement family: 1005 CN/Global, 4008 CN, 4011 Global
+	case 1005, 4008:
+		// The plan-entitlement family: 1005 CN/Global, 4008 CN
 		// (magpie 0.2.19 site tables). Field evidence from traework2api-panel
 		// (bb1059a/41217d3, 2026-10-22): a 1005 means THIS MODEL is behind a
 		// paywall for the account's plan — the same account serves dozens of
@@ -1386,6 +1387,17 @@ func classifyBusiness(code int, msg string) *uperr.Error {
 		e := uperr.New(uperr.ClassModelRate, 200, "trae: plan entitlement exhausted (code=%d): %s", code, msg)
 		e.Code = fmt.Sprint(code)
 		e.ResetAt = time.Now().Add(time.Hour)
+		return e
+	case 4011:
+		// CLIProxyAPI ca8c41bd (2026-12-09 scan): 4011 is worded as a RATE
+		// LIMIT on both realms ("your requests have exceeded the rate limit.
+		// Please wait and try again later") — a short pause on the same
+		// account, not a plan that ran out. It used to share 1005/4008's 1h
+		// model hold, so one burst disabled the model for an hour and told
+		// the operator the plan was exhausted.
+		e := uperr.New(uperr.ClassSoftRate, 429, "trae: rate limited (4011): %s", msg)
+		e.Code = "4011"
+		e.ResetAt = time.Now().Add(60 * time.Second)
 		return e
 	case 4001:
 		// Upstream rejected the payload shape ("bad request: json: cannot
@@ -2102,8 +2114,15 @@ func (d *Driver) Models(ctx context.Context) ([]string, error) {
 // Trae OAuth exchange constants — mirror panel/trae_login.go (itself ported
 // from the MIT reference's refreshLocked/ExchangeToken).
 const (
-	traeEpExchange  = "/cloudide/api/v3/trae/oauth/ExchangeToken"
-	traeOAuthClient = "en1oxy7wnw8j9n" // SOLO stable client id
+	traeEpExchange = "/cloudide/api/v3/trae/oauth/ExchangeToken"
+	// traeEpExchangeV3 is the new (2026-12-07) exchange endpoint. It demands a
+	// DeviceProof signature (ECDSA P-256, P1363); without one the upstream
+	// answers 20405 and no token rotation can fix it. Both endpoints stay: the
+	// upstream rolls this out per account, so a pool holds old and new alike
+	// (misakano7545/traework2api-panel 9f58994e).
+	traeEpExchangeV3 = "/trae/api/v3/oauth/ExchangeToken"
+	traePlatformCode = "IDE_PC"
+	traeOAuthClient  = "en1oxy7wnw8j9n" // SOLO stable client id
 )
 
 // traeOAuthHost is a var (not a const) so tests can point it at a mock.
@@ -2244,39 +2263,128 @@ func (d *Driver) refreshToken(ctx context.Context, acc *model.Account, force boo
 	if strings.TrimSpace(creds.RefreshToken) == "" {
 		return uperr.New(uperr.ClassAuth, 401, "trae: no refresh token (re-login required)")
 	}
+	// 2026-12-09 (misakano7545/traework2api-panel 9f58994e): the new exchange
+	// endpoint demands a DeviceProof; the upstream rolls it out per account,
+	// so a pool holds old and new alike. Try v3 first only when this machine
+	// actually holds the account's device credential, then fall back to the
+	// legacy endpoint. When BOTH fail, report the v3 error: 20405/20403 names
+	// the real cause while the legacy failure is a generic 400.
+	var v3err error
+	if cred := deviceProofCredential(creds); cred != nil {
+		if data, err := d.exchangeV3(ctx, creds, cred); err == nil {
+			return applyExchange(acc, creds, data)
+		} else {
+			v3err = err
+		}
+	}
+	data, err := d.exchangeLegacy(ctx, creds)
+	if err != nil {
+		if v3err != nil {
+			return v3err
+		}
+		return err
+	}
+	return applyExchange(acc, creds, data)
+}
+
+// deviceProofCredential looks the account's device credential up in the local
+// Trae client's storage.json (the same file, and the same account match, that
+// BP-210 reads for the device id). A derived device id has no storage entry,
+// so those accounts simply keep the legacy endpoint.
+func deviceProofCredential(creds *Creds) *deviceproof.Credential {
+	if creds == nil || strings.TrimSpace(creds.DeviceID) == "" {
+		return nil
+	}
+	return deviceproof.CredentialFromPaths(clientStoragePathsFn(), creds.DeviceID)
+}
+
+// exchangeV3 is the DeviceProof exchange. The signed plaintext's fourth
+// segment is the REFRESH token (this is the refresh chain, not the OAuth
+// authorization-code exchange), and the proof travels as a PascalCase object.
+func (d *Driver) exchangeV3(ctx context.Context, creds *Creds, cred *deviceproof.Credential) ([]byte, error) {
+	proof, err := deviceproof.Sign(cred, traeEpExchangeV3, traeOAuthClient, creds.RefreshToken, time.Now())
+	if err != nil {
+		return nil, uperr.New(uperr.ClassAuth, 401, "trae: device proof could not be built: %v", err)
+	}
+	body := map[string]any{
+		"ClientID":     traeOAuthClient,
+		"RefreshToken": creds.RefreshToken,
+		"DeviceID":     creds.DeviceID,
+		"PlatformCode": traePlatformCode,
+		"DeviceProof":  proof,
+	}
+	// The header must be PRESENT and empty; omitting it is answered 20403.
+	return d.postExchange(ctx, traeEpExchangeV3, body, map[string]string{"x-cloudide-token": ""})
+}
+
+// exchangeLegacy is the pre-2026-12 exchange (no device proof).
+func (d *Driver) exchangeLegacy(ctx context.Context, creds *Creds) ([]byte, error) {
 	body := map[string]any{
 		"ClientID":     traeOAuthClient,
 		"RefreshToken": creds.RefreshToken,
 		"ClientSecret": "-",
 		"UserID":       "",
 	}
-	raw, _ := json.Marshal(body)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, traeOAuthHost+traeEpExchange, bytes.NewReader(raw))
+	return d.postExchange(ctx, traeEpExchange, body, nil)
+}
+
+// postExchange performs one exchange request and classifies a refusal. It
+// leaves creds untouched on every failure so the old refresh token stays
+// retryable.
+func (d *Driver) postExchange(ctx context.Context, path string, body any, extraHeaders map[string]string) ([]byte, error) {
+	raw, err := json.Marshal(body)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, traeOAuthHost+path, bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "Trae/"+ideVersion)
+	for k, v := range extraHeaders {
+		req.Header.Set(k, v)
+	}
 	resp, err := d.rpc.Do(req)
 	if err != nil {
-		return uperr.New(httpx.ClassifyTransportErr(ctx, err), 0, "trae refresh: %v", err)
+		return nil, uperr.New(httpx.ClassifyTransportErr(ctx, err), 0, "trae refresh: %v", err)
 	}
 	defer resp.Body.Close()
 	data, rerr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if rerr != nil {
-		return uperr.New(uperr.ClassTransport, 0, "trae refresh read: %v", rerr)
+		return nil, uperr.New(uperr.ClassTransport, 0, "trae refresh read: %v", rerr)
 	}
 	if resp.StatusCode != http.StatusOK {
+		text := string(data)
+		// 20405 "device proof required/invalid" and 20403 "token was not
+		// issued for this device": the device proof is the cause, not a dead
+		// refresh token — say so instead of sending the operator to re-login.
+		if strings.Contains(text, "20405") || strings.Contains(text, "20403") {
+			code := "20405"
+			if strings.Contains(text, "20403") {
+				code = "20403"
+			}
+			e := uperr.New(uperr.ClassAuth, resp.StatusCode,
+				"trae: device proof rejected by upstream (%s) — the local Trae client credential does not match this account's device; re-login on this machine or import a fresh credential: %s",
+				code, truncate(data, 160))
+			e.Code = code
+			return nil, e
+		}
 		// 20101 "refresh token is invalid": the stored credential lineage is
 		// dead — chat 1001s while ug endpoints keep answering. Only a fresh
 		// browser login fixes it (ticket 37 verified live 2026-10-16).
-		if strings.Contains(string(data), "refresh token is invalid") || strings.Contains(string(data), "20101") {
-			return uperr.New(uperr.ClassAuth, 401,
+		if strings.Contains(text, "refresh token is invalid") || strings.Contains(text, "20101") {
+			return nil, uperr.New(uperr.ClassAuth, 401,
 				"trae: refresh token invalid — re-login required (panel → Trae 登录): %s", truncate(data, 160))
 		}
-		return uperr.New(uperr.ClassAuth, resp.StatusCode, "trae refresh: status %d: %s", resp.StatusCode, truncate(data, 200))
+		return nil, uperr.New(uperr.ClassAuth, resp.StatusCode, "trae refresh: status %d: %s", resp.StatusCode, truncate(data, 200))
 	}
+	return data, nil
+}
+
+// applyExchange parses a successful exchange response and writes it back.
+func applyExchange(acc *model.Account, creds *Creds, data []byte) error {
 	var out struct {
 		Result struct {
 			Token               string `json:"Token"`

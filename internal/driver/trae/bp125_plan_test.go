@@ -33,12 +33,18 @@ func Test1005StillWalksTheLadder(t *testing.T) {
 	}
 }
 
-// 4008/4011 share the family treatment.
-func Test4008And4011AreModelScopedToo(t *testing.T) {
-	for _, code := range []int{4008, 4011} {
-		e := classifyBusiness(code, "plan entitlement")
-		if e.Class != uperr.ClassModelRate {
-			t.Fatalf("code %d class = %s, want model_rate", code, e.Class)
-		}
+// 4008 stays in the plan family; 4011 is a RATE LIMIT on both realms
+// (CLIProxyAPI ca8c41bd, 2026-12-09 scan) and must be a short soft-rate hold
+// instead of freezing the model for an hour.
+func Test4008IsModelScopedAnd4011IsRateLimited(t *testing.T) {
+	if e := classifyBusiness(4008, "plan entitlement"); e.Class != uperr.ClassModelRate {
+		t.Fatalf("4008 class = %s, want model_rate", e.Class)
+	}
+	e := classifyBusiness(4011, "your requests have exceeded the rate limit")
+	if e.Class != uperr.ClassSoftRate {
+		t.Fatalf("4011 class = %s, want soft_rate", e.Class)
+	}
+	if ttl := time.Until(e.ResetAt); ttl > 2*time.Minute {
+		t.Fatalf("4011 hold = %s, want a short pause", ttl)
 	}
 }

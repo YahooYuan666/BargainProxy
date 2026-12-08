@@ -28,6 +28,17 @@ func farReset(err error) (time.Time, bool) {
 func openAIError(err error) *openai.ErrorBody {
 	status, class, msg := gateway.DescribeError(err)
 	body := openai.RenderError(msg, "upstream_error", class)
+	// A context overflow is the one error the client must be able to branch
+	// on: pi-ai / DeepSeek Harness (the openai-chat face) compact only on
+	// `context_length_exceeded`. The Anthropic and Responses ingresses already
+	// say it; Chat used to hand back the internal class string, so the client
+	// resent the identical oversized body forever (2026-12-09 scan).
+	if ue, ok := uperr.As(err); ok && ue.ContextOverflow {
+		body.Error.Type = "invalid_request_error"
+		body.Error.Code = "context_length_exceeded"
+		body.Error.Param = ""
+		return body
+	}
 	hasUpstreamCode := false
 	if ue, ok := uperr.As(err); ok {
 		if ue.UpstreamType != "" {

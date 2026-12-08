@@ -372,7 +372,7 @@ func (d *Driver) normalizeBody(call driver.ChatCall, creds *Creds, withThinkingH
 			if seenNonSystem {
 				for _, tx := range texts {
 					messages = append(messages, map[string]any{
-						"role":   "user",
+						"role":    "user",
 						"content": []map[string]any{{"type": "text", "text": tx}},
 					})
 				}
@@ -606,6 +606,28 @@ func anthropicToolChoice(choice any, name string, disableParallel bool) map[stri
 	return out
 }
 
+// anthropicStopToIR maps the Anthropic wire stop_reason onto the IR ladder.
+// Known values are end_turn, max_tokens, tool_use, stop_sequence, refusal and
+// pause_turn; "" means "this frame carried none" and the caller keeps what it
+// already had (2026-12-09 scan: without this every ZCode turn ended as
+// StopEnd, so a max_tokens cut looked like a natural completion).
+func anthropicStopToIR(reason string) ir.StopReason {
+	switch strings.ToLower(strings.TrimSpace(reason)) {
+	case "":
+		return ""
+	case "max_tokens":
+		return ir.StopLength
+	case "tool_use":
+		// The assembled tool calls decide: a "tool_use" claim without a tool
+		// block must not make a client wait for a call that never arrived.
+		return ""
+	case "refusal":
+		return ir.StopContentFilter
+	default: // end_turn, stop_sequence, pause_turn
+		return ir.StopEnd
+	}
+}
+
 // parseAnthropicSSE consumes the Anthropic-shaped upstream stream.
 func (d *Driver) parseAnthropicSSE(ctx context.Context, r io.Reader, call driver.ChatCall, emit driver.Emit) (*ir.ChatResponse, error) {
 	sc := streamx.NewSplitScanner(r) // BP-318: 粘帧 data 行在行级拆成多次 Scan
@@ -670,13 +692,18 @@ func (d *Driver) parseAnthropicSSE(ctx context.Context, r io.Reader, call driver
 				Name      string `json:"name"`
 				Signature string `json:"signature"`
 			} `json:"content_block"`
-			// content_block_delta
+			// content_block_delta / message_delta
 			Delta *struct {
 				Type        string `json:"type"`
 				Text        string `json:"text"`
 				Thinking    string `json:"thinking"`
 				Signature   string `json:"signature"`
 				PartialJSON string `json:"partial_json"`
+				// StopReason rides message_delta.delta (Anthropic wire). Without
+				// reading it every turn ended as StopEnd, so a max_tokens cut was
+				// reported as a normal completion and the client neither
+				// continued nor compacted (2026-12-09 scan).
+				StopReason string `json:"stop_reason"`
 			} `json:"delta"`
 			// message_delta
 			Usage *struct {
@@ -764,9 +791,19 @@ func (d *Driver) parseAnthropicSSE(ctx context.Context, r io.Reader, call driver
 				usage.OutputTokens = ev.Usage.OutputTokens
 				gotUsage = true
 			}
+			// The stop reason is only stated here on the Anthropic wire;
+			// message_stop itself carries none. Map it BEFORE the terminal
+			// case so a "max_tokens" turn is not reported as a natural end.
+			if ev.Delta != nil {
+				if s := anthropicStopToIR(ev.Delta.StopReason); s != "" {
+					stop = s
+				}
+			}
 		case "message_stop":
 			terminated = true
-			stop = ir.StopEnd
+			if stop == "" {
+				stop = ir.StopEnd
+			}
 		case "error":
 			// error events carry the same business codes.
 			if code, msg, ok := detectBusinessError([]byte(payload)); ok {

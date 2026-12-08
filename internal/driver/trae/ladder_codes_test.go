@@ -100,19 +100,27 @@ func Test4023IsBadRequestWithCode(t *testing.T) {
 	}
 }
 
-// TestQuotaCodes4008And4011: the quota family beyond 1005 (CN 4008, Global
-// 4011) must read as plan-entitlement model_rate with the code attached —
-// BP-125 moved them off soft_rate so a paywalled model no longer freezes the
-// whole account.
+// TestQuotaCodes4008And4011: 4008 is the CN plan-entitlement code and must read
+// as model_rate. 4011 is NOT plan entitlement — it is worded as a rate limit on
+// both realms (CLIProxyAPI ca8c41bd, 2026-12-09 scan), so it must be a short
+// soft-rate hold on the account rather than a 1h model freeze.
 func TestQuotaCodes4008And4011(t *testing.T) {
-	for _, code := range []int{4008, 4011} {
-		e := classifyBusiness(code, "quota")
-		if e.Class != uperr.ClassModelRate {
-			t.Fatalf("code %d class = %s, want model_rate", code, e.Class)
-		}
-		if e.Code != fmt.Sprint(code) {
-			t.Fatalf("code %d must carry its business code, got %q", code, e.Code)
-		}
+	e := classifyBusiness(4008, "quota")
+	if e.Class != uperr.ClassModelRate {
+		t.Fatalf("4008 class = %s, want model_rate", e.Class)
+	}
+	if e.Code != "4008" {
+		t.Fatalf("4008 must carry its business code, got %q", e.Code)
+	}
+	r := classifyBusiness(4011, "requests have exceeded the rate limit")
+	if r.Class != uperr.ClassSoftRate {
+		t.Fatalf("4011 class = %s, want soft_rate", r.Class)
+	}
+	if r.Code != "4011" {
+		t.Fatalf("4011 must carry its business code, got %q", r.Code)
+	}
+	if ttl := time.Until(r.ResetAt); ttl > 2*time.Minute {
+		t.Fatalf("4011 hold = %s, want a short pause", ttl)
 	}
 }
 
