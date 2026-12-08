@@ -1895,6 +1895,17 @@ function renderAccounts(){
           : `（套餐 ${a.credits.remain}/${a.credits.total}）`;
         quota = creditKnown ? `${spendable}${unit} 可用` + bonus + expiring : '未获取 <span class="muted">（点「刷新额度」读取）</span>';
       }
+    } else if (a.channel === 'workbuddy' && a.windows && Object.keys(a.windows).some(k => k.startsWith('model:'))) {
+      // 2026-12-09：WorkBuddy 的 usage.quota 是「每账号×模型」的已用百分比 +
+      // 上游自己的重置时刻。窗口长度由上游决定（免费模型实测几分钟），
+      // 所以这里只展示读到的数字与重置点，不据此推断「今日额度」。
+      quota = Object.entries(a.windows).filter(([k]) => k.startsWith('model:')).map(([k, w]) => {
+        if (!w || typeof w.remaining_fraction !== 'number') return '';
+        const used = ((1 - w.remaining_fraction) * 100).toFixed(0);
+        const resets = w.reset_at ? ` <span class="muted">(重置 ${esc(fmtTime(w.reset_at))})</span>` : '';
+        const asOf = w.updated_at ? ` <span class="muted">读数 ${esc(fmtTime(w.updated_at))}</span>` : '';
+        return `<div class="small">${esc(k.slice('model:'.length))}：已用 ${used}%${resets}${asOf}</div>`;
+      }).filter(Boolean).join('') || '—';
     } else if (a.windows){
       const winPct = (k, w) => {
         if (!w || typeof w.remaining_fraction !== 'number') return null;

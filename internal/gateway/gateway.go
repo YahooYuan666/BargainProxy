@@ -282,6 +282,31 @@ func (g *Gateway) Execute(ctx context.Context, req *ir.ChatRequest, emit driver.
 		}
 		bindings = filtered
 	}
+	// Capability gate (2026-12-09 scan): a binding whose model cannot READ
+	// images must not be handed one. Today such a request goes upstream, every
+	// channel answers 400, and the session stays poisoned — the image is still
+	// in the replayed history, so every later turn fails the same way. Filter
+	// text-only bindings out; when none can read the image, say which models
+	// can (capability-gap-change-model-not-param: give models_that_can, not a
+	// bare "not allowed"). Unknown capability keeps the old behaviour
+	// (fail-open) so an unlisted model is never blocked by this.
+	if ir.HasImages(req.Messages) {
+		canonical := req.Model
+		if hasPrefix && bareModel != "" {
+			canonical = bareModel
+		}
+		capable := make([]router.Binding, 0, len(bindings))
+		for _, b := range bindings {
+			if bindingReadsImages(canonical, b) {
+				capable = append(capable, b)
+			}
+		}
+		if len(capable) == 0 {
+			return nil, uperr.New(uperr.ClassBadRequest, 400,
+				"model %q cannot read images; use one of: %s", canonical, strings.Join(g.imageCapableModels(), ", "))
+		}
+		bindings = capable
+	}
 	// Debug escape hatch: after the routed decision, strip the
 	// "channel:<name>:" prefix so logs, the echoed response model and pool
 	// cost keys all use the bare model name (the actual channel lands in the
@@ -1138,6 +1163,49 @@ func (g *Gateway) fbBaseFor() time.Duration {
 	return fallbackWait
 }
 
+// bindingReadsImages reports whether this binding's model accepts image
+// input. An unlisted model spec (or an empty modality list) is UNKNOWN and
+// keeps the binding — this gate must never block a model merely because the
+// catalogue has not learned about it yet.
+func bindingReadsImages(canonical string, b router.Binding) bool {
+	spec, ok := config.ModelSpecFor(canonical, []string{b.UpstreamModel})
+	if !ok || len(spec.InputModes) == 0 {
+		return true
+	}
+	for _, m := range spec.InputModes {
+		if m == "image" {
+			return true
+		}
+	}
+	return false
+}
+
+// imageCapableModels names a few catalogue models that accept images, for the
+// "this model cannot read images" answer (the client has to switch models; a
+// bare refusal leaves it guessing which one can).
+func (g *Gateway) imageCapableModels() []string {
+	var out []string
+	for _, name := range g.router.KnownModels() {
+		spec, ok := config.ModelSpecFor(name, nil)
+		if !ok || len(spec.InputModes) == 0 {
+			continue
+		}
+		for _, m := range spec.InputModes {
+			if m == "image" {
+				out = append(out, name)
+				break
+			}
+		}
+		if len(out) == 5 {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return []string{"(none configured)"}
+	}
+	return out
+}
+
 // skipUnavailable is the pre-flight gate predicate (BP-64): a binding with
 // nothing usable right now is skipped unless its earliest known recovery falls
 // inside the first-byte window (then the bounded wait is worth it). Structural
@@ -1734,6 +1802,19 @@ func (g *Gateway) executeBinding(ctx context.Context, binding router.Binding, re
 			// (BP-95).
 			if resp != nil {
 				g.pool.NoteSessionCache(binding.Channel, req.SessionKey, resp.Usage)
+			}
+			// Observation only (2026-12-09 scan): WorkBuddy's usage.quota names
+			// the per-(account, model) USED share and the upstream's own reset
+			// moment. The share lives on an upstream-defined SHORT window
+			// (minutes on a free model), so it is recorded for the panel but
+			// NEVER used to park an account yet.
+			if resp != nil && resp.Usage.ModelQuota != nil {
+				q := resp.Usage.ModelQuota
+				win := model.Window{RemainingFraction: float64(100-q.Percent) / 100, UpdatedAt: time.Now()}
+				if q.ResetAt > 0 {
+					win.ResetAt = time.Unix(q.ResetAt, 0)
+				}
+				g.pool.RecordWindows(lease.Account, map[string]model.Window{"model:" + q.Model: win})
 			}
 			// Record the model use so the cost observer can classify billing
 			// tiers from balance deltas (credit channels only).

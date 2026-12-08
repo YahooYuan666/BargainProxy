@@ -31,7 +31,21 @@ var (
 	// reEscapedBackslash matches a doubled backslash — a literal `\` in the
 	// regex, not the start of an escape.
 	reEscapedBackslash = regexp.MustCompile(`\\\\`)
+	// nulPattern matches a pattern that references the NUL code point. RE2
+	// itself compiles `\x{0}` / `\x00`, so "it compiled" is not evidence the
+	// upstream will take it: WorkBuddy rejects the WHOLE tools array with 400
+	// 11133 when a pattern names NUL (misakano 903d1090, issue #333; their own
+	// pool could not reproduce it in 35 live requests, so this is a fail-safe,
+	// not a confirmed field failure). Dropping the pattern only relaxes one
+	// local input regex (2026-12-09 scan).
+	nulPattern = regexp.MustCompile(`\\x\{0+\}|\\x00|\\u0{4}|\\u\{0+\}`)
 )
+
+// nulPatternMatches reports whether a (translated) pattern references NUL,
+// either as an escape or as a raw byte.
+func nulPatternMatches(p string) bool {
+	return nulPattern.MatchString(p) || strings.ContainsRune(p, 0)
+}
 
 // re2Pattern translates JS `\u` escapes into RE2's `\x{…}` and verifies the
 // result compiles. ok=false means the pattern cannot be made RE2-legal and the
@@ -58,6 +72,9 @@ func re2Pattern(p string) (string, bool) {
 		out = reuBrace.ReplaceAllString(out, `\x{$1}`)
 		out = reuFour.ReplaceAllString(out, `\x{$1}`)
 		out = strings.ReplaceAll(out, placeholder, `\\`)
+	}
+	if nulPatternMatches(out) {
+		return "", false
 	}
 	if _, err := regexp.Compile(out); err != nil {
 		return "", false

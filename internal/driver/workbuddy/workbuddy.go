@@ -101,6 +101,10 @@ const (
 	// one step earlier in the queue (misakano 1e70717): same wait-don't-switch
 	// handling, no account penalty.
 	codeQueueWaiting = 6020
+	// codeModelOffline 11166: "model [X] is offline since <date>" — the model
+	// was retired upstream (magpie f9e945a5, seen for gemini-4-hydrogen on
+	// 2026-12-03). Request-level: no account penalty.
+	codeModelOffline = 11166
 	// codePromptTooLong: the prompt exceeds the model's context window. The
 	// same body fails on every account, so this is request-level: no rotation,
 	// no account penalty (2026-10-19).
@@ -1157,8 +1161,15 @@ func (d *Driver) parseStream(ctx context.Context, r io.Reader, call driver.ChatC
 					usage.CachedInputTokens = hit
 				}
 			}
-			if chunk.Usage.Quota != nil {
-				log.Printf("workbuddy: usage.quota frame = %s", string(chunk.Usage.Quota))
+			// "null" is the upstream's normal "no quota for this model" answer —
+			// not worth a log line on every request; only a real frame is read.
+			if q := strings.TrimSpace(string(chunk.Usage.Quota)); q != "" && q != "null" {
+				if quota := parseQuotaFrame(chunk.Usage.Quota); quota != nil {
+					usage.ModelQuota = quota
+					log.Printf("workbuddy: usage.quota model=%s used=%d%% reset_at=%d", quota.Model, quota.Percent, quota.ResetAt)
+				} else {
+					log.Printf("workbuddy: usage.quota frame unparsed: %s", q)
+				}
 			}
 			gotUsage = true
 		}
@@ -1494,6 +1505,17 @@ func attachQueueRetryAfter(e *uperr.Error, body []byte) {
 // classifyBusiness maps a business code to the error taxonomy.
 func classifyBusiness(code int, msg, upstreamModel string) *uperr.Error {
 	switch code {
+	case codeModelOffline:
+		// "model [X] is offline since 2026-12-03" (magpie f9e945a5,
+		// 2026-12-09 scan): the model was RETIRED upstream. The account is
+		// fine and every other account answers identically, so this must not
+		// feed ConsecutiveFails per account (the default ClassInternal used
+		// to, and one retired model walked the whole 10-account pool).
+		e := uperr.New(uperr.ClassNotFound, 404,
+			"workbuddy: model is offline upstream (11166): %s — the model was retired; pick another one (/v1/models lists the live models)", msg)
+		e.Code = "11166"
+		e.Model = upstreamModel
+		return e
 	case codeModelRate:
 		e := uperr.New(uperr.ClassModelRate, 200, "workbuddy: %s", msg)
 		e.Model = upstreamModel
@@ -1634,6 +1656,40 @@ func classifyBusiness(code int, msg, upstreamModel string) *uperr.Error {
 		}
 		return uperr.New(uperr.ClassInternal, 200, "workbuddy: code=%d %s", code, msg)
 	}
+}
+
+// parseQuotaFrame reads the upstream's `usage.quota` frame. Shape pinned by
+// real traffic (2026-12-09, logs/gateway.err.log.1):
+//
+//	{"model":"hy4flash-free","percent":2,"reset_at":"1796811398","shared_models":[]}
+//
+// reset_at is a STRING of unix seconds (a numeric form is accepted too), and
+// percent is the USED share over an upstream-defined window that can be
+// minutes long — not a 24h figure.
+func parseQuotaFrame(raw json.RawMessage) *ir.ModelQuota {
+	var frame struct {
+		Model   string          `json:"model"`
+		Percent int             `json:"percent"`
+		ResetAt json.RawMessage `json:"reset_at"`
+	}
+	if err := json.Unmarshal(raw, &frame); err != nil || frame.Model == "" {
+		return nil
+	}
+	q := &ir.ModelQuota{Model: frame.Model, Percent: frame.Percent}
+	if len(frame.ResetAt) > 0 {
+		var s string
+		if err := json.Unmarshal(frame.ResetAt, &s); err == nil {
+			if n, perr := strconv.ParseInt(strings.TrimSpace(s), 10, 64); perr == nil {
+				q.ResetAt = n
+			}
+		} else {
+			var n int64
+			if err := json.Unmarshal(frame.ResetAt, &n); err == nil {
+				q.ResetAt = n
+			}
+		}
+	}
+	return q
 }
 
 // resetWallClockRe captures date, the UTC sign/offset when stated, and the

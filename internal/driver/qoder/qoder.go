@@ -39,6 +39,7 @@ import (
 	"bargainproxy/internal/httpx"
 	"bargainproxy/internal/ir"
 	"bargainproxy/internal/model"
+	"bargainproxy/internal/prompt"
 	"bargainproxy/internal/uperr"
 )
 
@@ -1020,7 +1021,17 @@ func irPayload(call driver.ChatCall) (map[string]any, error) {
 				fn["description"] = t.Description
 			}
 			if t.Parameters != nil {
-				fn["parameters"] = t.Parameters
+				// Same schema hygiene the workbuddy lane gets (Coding2API
+				// 94c9e68b COD-110 + Qoder-2API-Go 0f9dd867): a keyword the
+				// upstream's RE2/schema parser refuses takes the WHOLE tools
+				// array down, so one bad pattern costs every tool the client
+				// declared. The coercion drops such keys instead (2026-12-09
+				// scan; the workbuddy lane has done this since BP-335).
+				params := t.Parameters
+				if prompt.CoerceSchemaKeywordTypes(params) {
+					log.Printf("qoder: normalized tool schema %q (illegal keyword values dropped)", t.Name)
+				}
+				fn["parameters"] = params
 			}
 			tools = append(tools, map[string]any{"type": "function", "function": fn})
 		}
@@ -1797,7 +1808,7 @@ func (d *Driver) checkinCampaigns(ctx context.Context, uid, bearer, identSource 
 	}
 	rawList, _ := list["campaigns"].([]any)
 	now := time.Now().Unix()
-	var claimable map[string]any
+	var claimables []map[string]any
 	// BP-151: whether ANY daily-benefit campaign exists decides what "nothing
 	// claimable" means. The benefit refreshes daily at 10:00 UTC+8 (read live,
 	// 2026-10-26), and our check-in slot runs at 01:05 — hours BEFORE the
@@ -1808,7 +1819,7 @@ func (d *Driver) checkinCampaigns(ctx context.Context, uid, bearer, identSource 
 	benefitSeen := false
 	for _, it := range rawList {
 		c, ok := it.(map[string]any)
-		if !ok || toString(c["actionType"]) != "CLAIM_BENEFIT" {
+		if !ok || !campaignIsDaily(c) {
 			continue
 		}
 		benefitSeen = true
@@ -1818,7 +1829,7 @@ func (d *Driver) checkinCampaigns(ctx context.Context, uid, bearer, identSource 
 		switch toString(c["claimStatus"]) {
 		case "CLAIMABLE":
 			if active {
-				claimable = c
+				claimables = append(claimables, c)
 			}
 		case "CLAIMED":
 			if active {
@@ -1838,7 +1849,7 @@ func (d *Driver) checkinCampaigns(ctx context.Context, uid, bearer, identSource 
 			}
 		}
 	}
-	if claimable == nil {
+	if len(claimables) == 0 {
 		if benefitSeen {
 			// The programme exists but today's share is not on the counter
 			// yet. NOT a settled answer: come back at a later slot.
@@ -1870,39 +1881,52 @@ func (d *Driver) checkinCampaigns(ctx context.Context, uid, bearer, identSource 
 		// answer for this device, and it is settled.
 		return false, 0, false, nil
 	}
-	// The live document names the campaign `campaignId` (read 2026-11-01); the
-	// fixture-shaped `id` is kept as a fallback. Reading only `id` made every
-	// real claim fail with "campaign without id" — the campaign was there and
-	// claimable, and we refused to name it.
-	id := toString(claimable["campaignId"])
-	if id == "" {
-		id = toString(claimable["id"])
+	// Claim EVERY claimable daily campaign. Upstream (qoder2api-hub 27a3ca4a,
+	// 2026-12-09 scan) sums all of them; the old code kept a single map, so a
+	// second claimable campaign was silently overwritten and never paid.
+	var total int64
+	claimedAny, alreadyAny := false, false
+	for _, c := range claimables {
+		// The live document names the campaign `campaignId` (read 2026-11-01);
+		// the fixture-shaped `id` is kept as a fallback. Reading only `id` made
+		// every real claim fail with "campaign without id" — the campaign was
+		// there and claimable, and we refused to name it.
+		id := toString(c["campaignId"])
+		if id == "" {
+			id = toString(c["id"])
+		}
+		if id == "" {
+			return false, total, true, fmt.Errorf("qoder campaigns: CLAIM_BENEFIT campaign without id")
+		}
+		claim, err := d.checkinJSON(ctx, http.MethodPost, rc.OpenAPI+fmt.Sprintf(campaignClaim, id), []byte("{}"), uid, bearer, rc)
+		if err != nil {
+			return false, total, false, qoderError(err)
+		}
+		if toString(claim["result"]) == "ALREADY_CLAIMED" {
+			alreadyAny = true
+			continue
+		}
+		// Success is the campaigns vocabulary: status == "CLAIMED" at the top
+		// level or under data (magpie reads claim?.status ?? claim?.data?.status).
+		// A response that names any OTHER status is a refusal, not a success —
+		// treating it as one would record a check-in that never paid.
+		doc := claim
+		if inner, ok := claim["data"].(map[string]any); ok && toString(claim["status"]) == "" {
+			doc = inner
+		}
+		said := toString(doc["status"])
+		if said != "CLAIMED" {
+			return false, total, false, fmt.Errorf("qoder campaigns claim rejected: %s", clip(marshalCompact(claim), 160))
+		}
+		reward := campaignBenefit(doc)
+		if reward == 0 {
+			reward = campaignBenefit(c)
+		}
+		total += reward
+		claimedAny = true
 	}
-	if id == "" {
-		return false, 0, true, fmt.Errorf("qoder campaigns: CLAIM_BENEFIT campaign without id")
-	}
-	claim, err := d.checkinJSON(ctx, http.MethodPost, rc.OpenAPI+fmt.Sprintf(campaignClaim, id), []byte("{}"), uid, bearer, rc)
-	if err != nil {
-		return false, 0, false, qoderError(err)
-	}
-	if toString(claim["result"]) == "ALREADY_CLAIMED" {
+	if !claimedAny && alreadyAny {
 		return true, 0, true, nil
-	}
-	// Success is the campaigns vocabulary: status == "CLAIMED" at the top
-	// level or under data (magpie reads claim?.status ?? claim?.data?.status).
-	// A response that names any OTHER status is a refusal, not a success —
-	// treating it as one would record a check-in that never paid.
-	doc := claim
-	if inner, ok := claim["data"].(map[string]any); ok && toString(claim["status"]) == "" {
-		doc = inner
-	}
-	said := toString(doc["status"])
-	if said != "CLAIMED" {
-		return false, 0, false, fmt.Errorf("qoder campaigns claim rejected: %s", clip(marshalCompact(claim), 160))
-	}
-	reward := campaignBenefit(doc)
-	if reward == 0 {
-		reward = campaignBenefit(claimable)
 	}
 	// A fresh campaigns claim pays credits, so the task ledger must say so:
 	// checkedIn=false + the reward rides the SAME "+N credits" phrasing the
@@ -1910,7 +1934,7 @@ func (d *Driver) checkinCampaigns(ctx context.Context, uid, bearer, identSource 
 	// (Returning checkedIn=true here used to render "already checked in
 	// today" — a landed +100 that read as if nothing had been claimed.)
 	// The day is still settled: the ok status locks the later slots.
-	return false, reward, true, nil
+	return false, total, true, nil
 }
 
 // qoderDailyRefreshUnix is the start of TODAY's daily-credit window: 10:00
@@ -1941,6 +1965,28 @@ func campaignBenefit(m map[string]any) int64 {
 		return toInt64(b["amount"])
 	}
 	return 0
+}
+
+// campaignIsDaily reports whether a campaigns row is the daily CREDITS grant.
+// qoder2api-hub 27a3ca4a (2026-12-09 scan): only `benefit.kind` "" or
+// "CREDITS" is the daily share — a coupon/voucher row must not be claimed as
+// if it paid credits, and it must not make "no daily campaign" look claimable.
+// `actionType` is empty on some rows, so an empty type is accepted only when
+// the row actually carries an amount.
+func campaignIsDaily(c map[string]any) bool {
+	if b, ok := c["benefit"].(map[string]any); ok {
+		if kind := toString(b["kind"]); kind != "" && kind != "CREDITS" {
+			return false
+		}
+	}
+	switch toString(c["actionType"]) {
+	case "CLAIM_BENEFIT":
+		return true
+	case "":
+		return campaignBenefit(c) > 0
+	default:
+		return false
+	}
 }
 
 // CatalogMap returns the live display-name -> upstream-key catalogue

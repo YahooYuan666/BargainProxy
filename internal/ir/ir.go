@@ -321,6 +321,12 @@ type Usage struct {
 	// (BP-40).
 	Credit      float64 `json:"credit,omitempty"`
 	CreditKnown bool    `json:"credit_known,omitempty"`
+	// ModelQuota is the upstream-reported per-(account, model) usage frame
+	// (WorkBuddy `usage.quota`): the USED share, not the remaining one, plus
+	// the moment the upstream says it resets. The window is upstream-defined
+	// and can be minutes long (observed on a free model), never assume 24h
+	// (2026-12-09 scan).
+	ModelQuota *ModelQuota `json:"model_quota,omitempty"`
 	// CreditOriginal is the undiscounted price the upstream reports beside
 	// the charged credits (Qoder usage.original_credits — the struck-through
 	// price while a promotion runs, BP-98 Qoder-7c). CreditOriginalKnown
@@ -328,6 +334,17 @@ type Usage struct {
 	// CreditKnown.
 	CreditOriginal      float64 `json:"credit_original,omitempty"`
 	CreditOriginalKnown bool    `json:"credit_original_known,omitempty"`
+}
+
+// ModelQuota is one upstream usage frame for a single (account, model) pair.
+// Percent is the USED share (0..100); ResetAt is unix seconds and may be zero
+// when the upstream did not state one. The window length belongs to the
+// upstream: a free model was observed resetting within minutes, so this must
+// never be treated as a 24h figure (2026-12-09 scan).
+type ModelQuota struct {
+	Model   string `json:"model"`
+	Percent int    `json:"percent"`
+	ResetAt int64  `json:"reset_at,omitempty"`
 }
 
 // ChatResponse is a fully materialized (non-streamed) response.

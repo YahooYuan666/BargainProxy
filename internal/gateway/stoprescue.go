@@ -35,6 +35,7 @@
 package gateway
 
 import (
+	"log"
 	"strings"
 	"unicode/utf8"
 
@@ -65,6 +66,13 @@ const narrationNudge = "【BargainProxy 网关自动续写·非用户消息】�
 // in the client's transcript. A promise names an action, so the nudge asks for
 // the action, not for "the rest of the text". Same prefix and exit as above.
 const narrationPromiseNudge = "【BargainProxy 网关自动续写·非用户消息】你上一条回复最后停在「我将…」「我会…」这类承诺句上就结束了，承诺的动作没有执行。请直接执行它：需要查看文件、执行命令或调用工具就直接调用，不要解释为什么停下，不要重复已经写过的内容，不要重新开头。如果你确实已经写完了，什么都不要输出，直接结束这一轮。"
+
+// residueNudge — the upstream delivered only the CLOSING markup of a tool
+// call (`</…DSML… invoke>` / `</…DSML… calls>`) with no name and no
+// parameters, so the client saw prose-less noise and executed nothing
+// (misakano bea4d533, issue #346). The model must re-issue the whole call;
+// "continue the prose" would be wrong because there is no prose to continue.
+const residueNudge = "【BargainProxy 网关自动续写·非用户消息】你上一条回复只剩工具调用的结束标记，调用本身没有发出来，客户端无法执行。请直接重新发出你当时要调用的工具调用（工具名与参数齐全），不要重复已经写过的内容，不要道歉或解释。如果你确实已经写完了，什么都不要输出，直接结束这一轮。"
 
 // narrationMaxBytes: a lead-in sentence measured 40~200B in the field;
 // beyond 400B a "stopped on a colon" tail is almost certainly normal
@@ -151,6 +159,29 @@ const (
 	markupPartial                     // block cut mid-way: prose ends on half a marker
 )
 
+// markupResidueOnly reports whether the text is nothing but DSML closing
+// tags and whitespace. When an upstream drops a call block's wrapping OPEN
+// tags, what survives is `</…DSML… invoke>` / `</…DSML… calls>`; such a
+// fragment is NOT a call the client can execute — there is no name and no
+// parameters (misakano bea4d533, issue #346). Grading it as "complete" made
+// the tool-only rescue skip the turn and the reply end on two lines of
+// gibberish, with no error anywhere (2026-12-09 scan).
+func markupResidueOnly(text string) bool {
+	rest := text
+	for {
+		i := strings.Index(rest, "</")
+		if i < 0 {
+			break
+		}
+		j := strings.IndexByte(rest[i:], '>')
+		if j < 0 || !strings.Contains(rest[i:i+j+1], "DSML") {
+			break
+		}
+		rest = rest[:i] + rest[i+j+1:]
+	}
+	return strings.TrimSpace(rest) == ""
+}
+
 // toolCallMarkupState grades the markup in text. A block is complete when
 // the trimmed text ends on the closer the format ends with ("</function_calls>",
 // "</tool_calls>", or DSML's "</｜｜DSML｜｜ calls>"); anything else that merely
@@ -167,6 +198,12 @@ func toolCallMarkupState(text string) markupState {
 		}
 	}
 	if !found {
+		return markupNone
+	}
+	if markupResidueOnly(text) {
+		// Closing tags without their opening block: the client cannot run
+		// this, so it must be treated as "no tool markup" and left to the
+		// continuation rescue (misakano bea4d533, issue #346).
 		return markupNone
 	}
 	t := strings.TrimRight(text, " \t\r\n")
@@ -440,6 +477,15 @@ func stopRescuePlan(channel string, req *ir.ChatRequest, ledger *streamLedger, r
 	declared, toolTurn := toolClassRequest(req)
 	if !declared || !toolTurn {
 		return nil, "", false
+	}
+	// Only closing DSML tags left (the block's opening markup was lost
+	// upstream): nothing executable reached the client, and the narration
+	// gates below would grade it as a finished sentence. Ask for the call
+	// again instead of ending the turn on gibberish (misakano bea4d533,
+	// issue #346; 2026-12-09 scan).
+	if markupResidueOnly(text) {
+		log.Printf("gateway: stop-rescue — reply held only DSML closing tags, asking the model to redo the tool call")
+		return continuationRequestNudge(req, ledger, residueNudge), "the reply left only DSML closing tags", true
 	}
 	// The model is waiting for the user's decision — a deliberate stop.
 	// Continuing would take the action for them (misakano #209).
