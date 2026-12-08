@@ -39,6 +39,11 @@
 # ZCode 插件同步状态（属于本机 ZCode 配置）
 /plugins/bargainproxy-opencode/bargainproxy-opencode.state.json
 
+# 项目记忆与常驻指令（2026-12-05 自 ZCode 项目记忆同步而来）
+# 含上游逆向细节、号池 uid、内部票面历史 —— 本地可读可编辑，但不进公开仓库
+/AGENTS.md
+/docs/memory/
+
 # 编辑器/系统生成的备份副本
 /*.exe~
 /*.exe.bak*
@@ -48,3 +53,11 @@
 /.scratch_*.ps1
 /.e2e.*
 /bargainproxy.exe.new-*
+
+# 本机临时探针 / 快捷方式 / 运行日志 / 插件打包产物
+*.lnk
+/_verify.mjs
+/ds_probe_*.json
+/execution-handoff.md.bak-*
+/internal/driver/*/logs/
+/plugins/local.bargainproxy/dist/

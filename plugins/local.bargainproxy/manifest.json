@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "id": "local.bargainproxy",
+  "name": "BargainProxy Gateway",
+  "version": "0.1.0",
+  "description": "Add the local BargainProxy gateway (http://127.0.0.1:13140/v1) as a PI-Desktop model provider. The provider row is declared in the manifest and materialized by the Host; the model list is left empty on purpose so the Host discovers it live from the gateway's GET /v1/models. Models you add to the gateway appear without reinstalling this plugin. Chat Completions wire style; the gateway also accepts Anthropic Messages and OpenAI Responses if you prefer to point a second row at them.",
+  "i18n": {
+    "en": {
+      "name": "BargainProxy Gateway",
+      "description": "Add the local BargainProxy gateway (127.0.0.1:13140) as a model provider. Models are discovered live from the gateway, so adding a model upstream needs no plugin update. Chat Completions wire style.",
+      "safetyNotes": "This plugin declares a provider row only. It runs no background service, opens no port, and contains no credentials. Every request goes from PI-Desktop straight to http://127.0.0.1:13140/v1 on your own machine. The model list is discovered by the Host from the gateway's own /v1/models, so no model names are hardcoded here. If your gateway sets an api_key, enter it in Settings -> Models and PI-Desktop stores it in its own secret store; the plugin never sees it."
+    },
+    "zh-CN": {
+      "name": "BargainProxy 网关",
+      "description": "把本机 BargainProxy 网关（127.0.0.1:13140）加成 PI-Desktop 的模型供应商。模型列表由宿主从网关实时发现，网关加模型不用重装本插件。线路为 Chat Completions。",
+      "safetyNotes": "本插件只声明一个供应商条目，不起后台服务、不开端口、不含任何密钥。所有请求由 PI-Desktop 直接发往你自己机器上的 http://127.0.0.1:13140/v1。模型列表由宿主从网关的 /v1/models 发现，插件里没有写死任何模型名。若你的网关设了 api_key，在「设置 → 模型」里填，由 PI-Desktop 存进它自己的密钥库，插件接触不到。"
+    }
+  },
+  "author": "YahooYuan666",
+  "license": "MIT",
+  "main": "main.js",
+  "categories": [
+    "developer-tools"
+  ],
+  "changelog": "0.1.0：首个版本。声明 BargainProxy 网关为 provider（Chat Completions，127.0.0.1:13140/v1），models 留空由宿主从 GET /v1/models 实时发现。",
+  "safetyNotes": "只声明供应商条目，不起后台服务、不开端口、不含密钥。请求由 PI-Desktop 直连本机 127.0.0.1:13140。模型列表由宿主从网关 /v1/models 发现。",
+  "permissions": [
+    "provider.register"
+  ],
+  "engines": {
+    "piDesktop": ">=0.21.0"
+  },
+  "contributes": {
+    "providers": [
+      {
+        "id": "bargainproxy",
+        "name": "BargainProxy 网关",
+        "category": {
+          "en": "Local gateway",
+          "zh-CN": "本机网关"
+        },
+        "description": {
+          "en": "Local BargainProxy gateway on 127.0.0.1:13140. Models are discovered from the gateway itself.",
+          "zh-CN": "本机 BargainProxy 网关（127.0.0.1:13140）。模型列表从网关实时发现。"
+        },
+        "vendorKey": "custom",
+        "baseUrl": "http://127.0.0.1:13140/v1",
+        "apiStyle": "chat_completions",
+        "authKind": "api_key",
+        "models": []
+      }
+    ]
+  }
+}

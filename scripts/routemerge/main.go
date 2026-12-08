@@ -26,9 +26,10 @@ func main() {
 	cfgPath := flag.String("config", "config.json", "path to config.json")
 	rowsJSON := flag.String("rows", "", "JSON array of router.Row to merge")
 	deleteJSON := flag.String("delete", "", "JSON array of router.Row to delete (match model+channel+upstream_model)")
+	dump := flag.Bool("dump", false, "print the current model_routes JSON and exit")
 	flag.Parse()
-	if *rowsJSON == "" && *deleteJSON == "" {
-		log.Fatal("rows or delete required")
+	if !*dump && *rowsJSON == "" && *deleteJSON == "" {
+		log.Fatal("rows, delete, or dump required")
 	}
 	var add, del []router.Row
 	if *rowsJSON != "" {
@@ -64,6 +65,11 @@ func main() {
 	var rows []router.Row
 	if v, ok, _ := st.GetSetting("model_routes"); ok {
 		_ = json.Unmarshal([]byte(v), &rows)
+	}
+	if *dump {
+		raw, _ := json.MarshalIndent(rows, "", "  ")
+		fmt.Println(string(raw))
+		return
 	}
 	keyOf := func(r router.Row) string { return r.Model + "|" + r.Channel + "|" + r.UpstreamModel }
 	remove := map[string]bool{}

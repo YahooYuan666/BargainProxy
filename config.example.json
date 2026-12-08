@@ -75,211 +75,229 @@
       "canonical": "deepseek-v4-pro",
       "channel": "workbuddy",
       "upstream_model": "deepseek-v4-pro",
-      "priority": 0
+      "priority": 10
     },
     {
       "canonical": "deepseek-v4-pro",
       "channel": "qoder",
       "upstream_model": "DeepSeek-V4-Pro",
-      "priority": 1
+      "priority": 10
     },
     {
       "canonical": "deepseek-v4-pro",
       "channel": "lobster",
       "upstream_model": "deepseek-v4-pro",
-      "priority": 9
+      "priority": 10
     },
     {
       "canonical": "deepseek-v4.1-flash",
       "channel": "workbuddy",
       "upstream_model": "deepseek-v4.1-flash",
-      "priority": 0
-    },
-    {
-      "canonical": "deepseek-v4.1-flash",
-      "channel": "trae",
-      "upstream_model": "deepseek-v4.1-flash",
-      "priority": 1
+      "priority": 10
     },
     {
       "canonical": "deepseek-v4.1-flash",
       "channel": "qoder",
       "upstream_model": "DeepSeek-Flash",
-      "priority": 2
+      "priority": 10
     },
     {
       "canonical": "deepseek-v4.1-flash",
       "channel": "lobster",
       "upstream_model": "deepseek-flash",
-      "priority": 9
+      "priority": 10
+    },
+    {
+      "canonical": "deepseek-v4.1-flash",
+      "channel": "trae",
+      "upstream_model": "deepseek-v4.1-flash",
+      "priority": 10
+    },
+    {
+      "canonical": "gemini-3.1-flash-image",
+      "channel": "antigravity",
+      "upstream_model": "gemini-3.1-flash-image",
+      "priority": 10
     },
     {
       "canonical": "gemini-4-hydrogen",
+      "channel": "antigravity",
+      "upstream_model": "gemini-4-hydrogen",
+      "priority": 10
+    },
+    {
+      "canonical": "gemini-4-hydrogen-api",
       "channel": "aistudio",
       "upstream_model": "gemini-4-hydrogen",
-      "priority": 0
+      "priority": 10
     },
     {
       "canonical": "gemini-claude-opus-4-6-thinking",
       "channel": "antigravity",
       "upstream_model": "gemini-claude-opus-4-6-thinking",
-      "priority": 0
+      "priority": 10
     },
     {
       "canonical": "gemini-claude-sonnet-4-6",
       "channel": "antigravity",
       "upstream_model": "gemini-claude-sonnet-4-6",
-      "priority": 0
-    },
-    {
-      "canonical": "glm-5.3",
-      "channel": "zcode",
-      "upstream_model": "glm-5.3",
-      "priority": 0
-    },
-    {
-      "canonical": "glm-5.3",
-      "channel": "autoclaw",
-      "upstream_model": "zaicoding_glm-5.3",
-      "priority": 1
-    },
-    {
-      "canonical": "glm-5.3",
-      "channel": "workbuddy",
-      "upstream_model": "glm-5.3",
-      "priority": 2
-    },
-    {
-      "canonical": "glm-5.3",
-      "channel": "qoder",
-      "upstream_model": "GLM-5.3",
-      "priority": 3
-    },
-    {
-      "canonical": "glm-5.3",
-      "channel": "lobster",
-      "upstream_model": "glm-5.3",
-      "priority": 9
+      "priority": 10
     },
     {
       "canonical": "glm-5.3-flash",
       "channel": "zcode",
       "upstream_model": "glm-5.3-flash",
-      "priority": 0
+      "priority": 10
     },
     {
       "canonical": "glm-5.3-flash",
       "channel": "autoclaw",
       "upstream_model": "zai_glm-5.3-flash",
-      "priority": 1
+      "priority": 10
     },
     {
       "canonical": "glm-5.3-flash",
       "channel": "workbuddy",
       "upstream_model": "glm-5.3-flash",
-      "priority": 2
+      "priority": 10
     },
     {
       "canonical": "glm-5.3-flash",
       "channel": "qoder",
       "upstream_model": "GLM-5.3-Flash",
-      "priority": 3
-    },
-    {
-      "canonical": "glm-5.3-flash",
-      "channel": "trae",
-      "upstream_model": "glm-5.3-flash",
-      "priority": 4
+      "priority": 10
     },
     {
       "canonical": "glm-5.3-flash",
       "channel": "lobster",
       "upstream_model": "glm-5.3-flash",
-      "priority": 9
+      "priority": 10
+    },
+    {
+      "canonical": "glm-5.3-flash",
+      "channel": "trae",
+      "upstream_model": "glm-5.3-flash",
+      "priority": 10
+    },
+    {
+      "canonical": "glm-5.3-flashx",
+      "channel": "lobster",
+      "upstream_model": "glm-5.3-flashx",
+      "priority": 10
     },
     {
       "canonical": "glm-5.3-flashx",
       "channel": "trae",
       "upstream_model": "glm-5.3-flashx",
-      "priority": 0
+      "priority": 10
     },
     {
-      "canonical": "glm-5.3-flashx",
-      "channel": "lobster",
-      "upstream_model": "glm-5.3-flashx",
-      "priority": 9
+      "canonical": "glm-5.3-flashx-legal",
+      "channel": "autoclaw",
+      "upstream_model": "zai_glm-5.3-flashx-legal",
+      "priority": 10
+    },
+    {
+      "canonical": "glm-5.4",
+      "channel": "autoclaw",
+      "upstream_model": "zai_glm-x-preview",
+      "priority": 10
+    },
+    {
+      "canonical": "hy4",
+      "channel": "workbuddy",
+      "upstream_model": "hy4std",
+      "priority": 10
+    },
+    {
+      "canonical": "hy4",
+      "channel": "workbuddy",
+      "upstream_model": "hy4flash-free",
+      "priority": 10
+    },
+    {
+      "canonical": "hy4-flash",
+      "channel": "workbuddy",
+      "upstream_model": "hy4flash-free",
+      "priority": 10
+    },
+    {
+      "canonical": "hy4-flash",
+      "channel": "workbuddy",
+      "upstream_model": "hy4flash",
+      "priority": 10
     },
     {
       "canonical": "kimi-k3.1-pro",
       "channel": "workbuddy",
       "upstream_model": "kimi-k3.1-pro",
-      "priority": 0
-    },
-    {
-      "canonical": "kimi-k3.1-pro",
-      "channel": "trae",
-      "upstream_model": "kimi-k3.1-pro",
-      "priority": 1
+      "priority": 10
     },
     {
       "canonical": "kimi-k3.1-pro",
       "channel": "lobster",
       "upstream_model": "kimi-k3.1-pro",
-      "priority": 9
+      "priority": 10
     },
     {
-      "canonical": "open-design-byok/deepseek-v4.1-flash",
-      "channel": "workbuddy",
-      "upstream_model": "deepseek-v4.1-flash",
-      "priority": 0
-    },
-    {
-      "canonical": "open-design-byok/deepseek-v4.1-flash",
+      "canonical": "kimi-k3.1-pro",
       "channel": "trae",
-      "upstream_model": "deepseek-v4.1-flash",
-      "priority": 1
-    },
-    {
-      "canonical": "open-design-byok/deepseek-v4.1-flash",
-      "channel": "qoder",
-      "upstream_model": "DeepSeek-Flash",
-      "priority": 2
-    },
-    {
-      "canonical": "open-design-byok/deepseek-v4.1-flash",
-      "channel": "lobster",
-      "upstream_model": "deepseek-flash",
-      "priority": 9
+      "upstream_model": "kimi-k3.1-pro",
+      "priority": 10
     },
     {
       "canonical": "qwen3.8-flash",
       "channel": "qoder",
       "upstream_model": "Qwen3.8-Flash",
-      "priority": 0
+      "priority": 10
+    },
+    {
+      "canonical": "qwen3.8-flash",
+      "channel": "lobster",
+      "upstream_model": "qwen3.8-flash",
+      "priority": 10
     },
     {
       "canonical": "qwen3.8-flash",
       "channel": "trae",
       "upstream_model": "qwen3.8-flash",
-      "priority": 1
+      "priority": 10
     },
     {
-      "canonical": "qwen3.8-flash",
-      "channel": "lobster",
-      "upstream_model": "qwen3.8-flash",
-      "priority": 9
-    },
-    {
-      "canonical": "qwen3.8-max",
+      "canonical": "qwen4-max",
       "channel": "qoder",
-      "upstream_model": "Qwen3.8-Max",
-      "priority": 0
+      "upstream_model": "Qwen4-Max",
+      "priority": 10
     },
     {
-      "canonical": "qwen3.8-max",
+      "canonical": "qwen4-max",
       "channel": "lobster",
-      "upstream_model": "qwen3.8-max",
-      "priority": 9
+      "upstream_model": "qwen4-max",
+      "priority": 10
+    },
+    {
+      "canonical": "glm-5.4",
+      "channel": "zcode",
+      "upstream_model": "glm-5.4",
+      "priority": 10
+    },
+    {
+      "canonical": "glm-5.4",
+      "channel": "workbuddy",
+      "upstream_model": "glm-5.4",
+      "priority": 10
+    },
+    {
+      "canonical": "glm-5.4",
+      "channel": "qoder",
+      "upstream_model": "GLM-5.4",
+      "priority": 10
+    },
+    {
+      "canonical": "glm-5.4",
+      "channel": "lobster",
+      "upstream_model": "glm-5.4",
+      "priority": 10
     }
   ],
   "primary_models": [
