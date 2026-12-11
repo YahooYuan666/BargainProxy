@@ -51,6 +51,14 @@ func TestCascadeLogsAttemptsAndTrail(t *testing.T) {
 	if row.Channel != model.ChannelOpenAICompat || row.Status != 200 {
 		t.Fatalf("row channel=%q status=%d, want openaicompat/200", row.Channel, row.Status)
 	}
+	// BP-38 follow-up: the rejected first leg must explain itself even though
+	// the request succeeded on the fallback.
+	if !strings.Contains(row.AttemptErrors, "workbuddy:") {
+		t.Fatalf("attempt_errors = %q, want the workbuddy leg's reason", row.AttemptErrors)
+	}
+	if strings.Contains(row.AttemptErrors, "openaicompat:") {
+		t.Fatalf("attempt_errors = %q, must not blame the channel that served it", row.AttemptErrors)
+	}
 }
 
 // A straight first-binding success stays at attempts=1 with no trail arrow.
@@ -74,6 +82,9 @@ func TestSingleBindingSuccessLogsOneAttempt(t *testing.T) {
 	row := lastRequestLog(t, st)
 	if row.Attempts != 1 || row.AttemptChannels != "workbuddy" {
 		t.Fatalf("attempts=%d trail=%q, want 1/workbuddy", row.Attempts, row.AttemptChannels)
+	}
+	if row.AttemptErrors != "" {
+		t.Fatalf("attempt_errors = %q, want empty on a single-leg success", row.AttemptErrors)
 	}
 }
 
@@ -103,6 +114,11 @@ func TestFailedCascadeLogsChannelAndAttempts(t *testing.T) {
 	}
 	if row.Channel != model.ChannelOpenAICompat {
 		t.Fatalf("channel = %q, want openaicompat (最后尝试渠道，失败行不再空渠道)", row.Channel)
+	}
+	for _, want := range []string{"workbuddy:", "openaicompat:"} {
+		if !strings.Contains(row.AttemptErrors, want) {
+			t.Fatalf("attempt_errors = %q, want it to mention %q", row.AttemptErrors, want)
+		}
 	}
 }
 

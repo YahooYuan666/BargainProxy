@@ -312,6 +312,12 @@ func (s *Server) execute(r *http.Request, req *ir.ChatRequest, emit func(ir.Stre
 			logRow.Channel = tr.Channels[len(tr.Channels)-1]
 		}
 	}
+	// BP-38 follow-up: the per-leg reasons, not just the names. Without them a
+	// fallback that succeeded hides every rejected leg (2026-12-12: 168
+	// upstream 400s lived only in gateway.err.log).
+	if len(tr.Errors) > 0 {
+		logRow.AttemptErrors = strings.Join(tr.Errors, " | ")
+	}
 	if err != nil && logRow.AccountID == "" && tr.LastAccount != nil {
 		logRow.AccountID = tr.LastAccount.ID
 		logRow.AccountLabel = accountLabel(tr.LastAccount)

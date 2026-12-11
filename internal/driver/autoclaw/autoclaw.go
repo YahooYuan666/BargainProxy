@@ -185,28 +185,30 @@ const (
 // they work today.
 //
 // REBUILT 2026-11-25 against the live catalog endpoint
-// (GET /autoclaw-proxy/proxy/autoclaw-model-config, X-Channel: AutoClaw26).
-// The gateway returned exactly six entries; here they are with the display
-// names it reports, which are where the version numbers actually live:
+// (GET /autoclaw-proxy/proxy/autoclaw-model-config, X-Channel: AutoClaw26),
+// re-read 2026-12-12. The gateway returned exactly six entries; here they are
+// with the display names it reports, which are where the version numbers
+// actually live:
 //
 //	zai_auto                  Auto                  ctx 1M   out 393216 cost 0.40
 //	zai_auto-fast             Auto-Fast             ctx 1M   out 131072 cost 1.00
-//	zai_glm-x-preview         GLM-5.4               ctx 1M   out 307200 cost 2.25
+//	zai_glm-5.4               GLM-5.4               ctx 1M   out 131072 cost 2.25
 //	zaicoding_glm-5.3         GLM-5.3               ctx 1M   out 307200 cost 2.25
 //	zai_glm-5.3-flash         GLM-5.3-Flash         ctx 1M   out 131072 cost 0.50
 //	zai_glm-5.3-flashx-legal  GLM-5.3-FlashX-Legal  ctx 307k  out 131072 cost 1.40
 //
-// GLM-5.4 ships under the id zai_glm-x-preview. The display name is the only
-// place "5.4" appears, which is why every guessed id (zai_glm-5.4, glm-5.4,
-// zai_glm-5.4-flash, zaicoding_glm-5.4) is refused 400 "非法模型" on both
-// lanes while the model itself answers 200. The real id must be used.
+// GLM-5.4 moved ids upstream: it used to ship as zai_glm-x-preview (the only
+// place the version appeared was the display name) and every guessed id was
+// refused 400 "非法模型". Since the December rename the catalog lists it as
+// zai_glm-5.4 and the OLD id is now the one refused. A hard-coded id can rot
+// either way — CatalogFor is the fact source, this table only the fallback.
 //
 // Dropped because the catalog does not list them: "openclaw"/"openclaw/default"
 // (never a chat route) and "glm-5.2" (gone upstream). Kept "zai_glm-5.3-flash"
 // only under its prefixed name — the bare "glm-5.3-flash" is the BODY form the
 // overseas lane wants, not a route id.
 var CNModels = []string{
-	"zai_glm-x-preview",
+	"zai_glm-5.4",
 	"zaicoding_glm-5.3",
 	"zai_glm-5.3-flash",
 	"zai_glm-5.3-flashx-legal",
@@ -919,9 +921,9 @@ func (d *Driver) Models(ctx context.Context) ([]string, error) {
 // CatalogFor reads the account's live model catalogue from the gateway.
 //
 // This is the fact source for "what does the upstream actually serve today",
-// as opposed to CNModels ("what we last verified"). The GLM-5.4 miss is the
-// case for it: the model is live, its id is zai_glm-x-preview, and no static
-// table could have guessed that from the display name.
+// as opposed to CNModels ("what we last verified"). The GLM-5.4 rename is the
+// case for it: the model stayed live while its id changed from
+// zai_glm-x-preview to zai_glm-5.4, and a static table cannot see that.
 //
 // Callers use it to SHOW and to CHECK, never to write the route table: one
 // canonical model here can be served by several pools and only the route table

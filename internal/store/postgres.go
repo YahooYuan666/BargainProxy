@@ -97,6 +97,7 @@ CREATE TABLE IF NOT EXISTS request_logs (
     degraded      TEXT NOT NULL DEFAULT '',
     attempts        INT NOT NULL DEFAULT 0,
     attempt_channels TEXT NOT NULL DEFAULT '',
+    attempt_errors   TEXT NOT NULL DEFAULT '',
     credit          NUMERIC(14,4) NOT NULL DEFAULT 0,
     credit_known    BOOLEAN NOT NULL DEFAULT FALSE,
     cached_tokens   INT NOT NULL DEFAULT 0,
@@ -107,6 +108,8 @@ CREATE TABLE IF NOT EXISTS request_logs (
 -- Idempotent column additions for databases created before BP-38/BP-40/BP-53.
 ALTER TABLE request_logs ADD COLUMN IF NOT EXISTS attempts INT NOT NULL DEFAULT 0;
 ALTER TABLE request_logs ADD COLUMN IF NOT EXISTS attempt_channels TEXT NOT NULL DEFAULT '';
+-- BP-38 follow-up: why each rejected leg did not serve ("autoclaw: bad_request…").
+ALTER TABLE request_logs ADD COLUMN IF NOT EXISTS attempt_errors TEXT NOT NULL DEFAULT '';
 ALTER TABLE request_logs ADD COLUMN IF NOT EXISTS credit NUMERIC(14,4) NOT NULL DEFAULT 0;
 ALTER TABLE request_logs ADD COLUMN IF NOT EXISTS credit_known BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE request_logs ADD COLUMN IF NOT EXISTS cached_tokens INT NOT NULL DEFAULT 0;
@@ -326,11 +329,11 @@ func (p *Postgres) AppendRequestLog(l *model.RequestLog) error {
 	_, err := p.pool.Exec(ctx, `
         INSERT INTO request_logs (ts, request_id, protocol, model, channel, account_id, account_label,
             status, error_class, ttfb_ms, duration_ms, input_tokens, output_tokens, stream, client_ip, user_agent, degraded,
-            attempts, attempt_channels, credit, credit_known, cached_tokens, cache_known, tools_declared, tool_calls, effort)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)`,
+            attempts, attempt_channels, attempt_errors, credit, credit_known, cached_tokens, cache_known, tools_declared, tool_calls, effort)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27)`,
 		l.Time, l.RequestID, l.Protocol, l.Model, l.Channel, l.AccountID, l.AccountLabel,
 		l.Status, l.ErrorClass, l.TTFBMs, l.DurationMs, l.InputTokens, l.OutputTokens, l.Stream, l.ClientIP, l.UserAgent, l.Degraded,
-		l.Attempts, l.AttemptChannels, l.Credit, l.CreditKnown, l.CachedTokens, l.CacheKnown, l.ToolsDeclared, l.ToolCalls, l.Effort)
+		l.Attempts, l.AttemptChannels, l.AttemptErrors, l.Credit, l.CreditKnown, l.CachedTokens, l.CacheKnown, l.ToolsDeclared, l.ToolCalls, l.Effort)
 	return err
 }
 
@@ -348,7 +351,7 @@ func (p *Postgres) RecentRequestLogs(limit int) ([]model.RequestLog, error) {
 	rows, err := p.pool.Query(ctx, `
         SELECT id, ts, request_id, protocol, model, channel, account_id, account_label, status,
                error_class, ttfb_ms, duration_ms, input_tokens, output_tokens, stream, client_ip, user_agent, degraded,
-               attempts, attempt_channels, credit, credit_known, cached_tokens, cache_known, tools_declared, tool_calls, effort
+               attempts, attempt_channels, attempt_errors, credit, credit_known, cached_tokens, cache_known, tools_declared, tool_calls, effort
         FROM request_logs ORDER BY ts DESC LIMIT $1`, limit)
 	if err != nil {
 		return nil, err
@@ -359,7 +362,7 @@ func (p *Postgres) RecentRequestLogs(limit int) ([]model.RequestLog, error) {
 		var l model.RequestLog
 		if err := rows.Scan(&l.ID, &l.Time, &l.RequestID, &l.Protocol, &l.Model, &l.Channel, &l.AccountID, &l.AccountLabel,
 			&l.Status, &l.ErrorClass, &l.TTFBMs, &l.DurationMs, &l.InputTokens, &l.OutputTokens, &l.Stream, &l.ClientIP, &l.UserAgent, &l.Degraded,
-			&l.Attempts, &l.AttemptChannels, &l.Credit, &l.CreditKnown, &l.CachedTokens, &l.CacheKnown,
+			&l.Attempts, &l.AttemptChannels, &l.AttemptErrors, &l.Credit, &l.CreditKnown, &l.CachedTokens, &l.CacheKnown,
 			&l.ToolsDeclared, &l.ToolCalls, &l.Effort); err != nil {
 			return nil, err
 		}

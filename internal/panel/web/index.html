@@ -2166,7 +2166,7 @@ function renderLogRows(){
     if (outcome === 'ok' && l.status !== 200) return false;
     if (outcome === 'err' && l.status === 200) return false;
     if (!q) return true;
-    const hay = [l.model, l.account_label, l.account_id, l.protocol, l.channel, chanNames[l.channel]||'', l.client_ip, l.user_agent, l.request_id].join(' ').toLowerCase();
+    const hay = [l.model, l.account_label, l.account_id, l.protocol, l.channel, chanNames[l.channel]||'', l.client_ip, l.user_agent, l.request_id, l.attempt_channels, l.attempt_errors].join(' ').toLowerCase();
     return hay.includes(q);
   });
   document.getElementById('logCount').textContent = `${rows.length} / ${logRows.length} 条`;
@@ -2176,8 +2176,12 @@ function renderLogRows(){
     const tr = document.createElement('tr');
     const cls = l.status === 200 ? 'ok' : 'bad';
     // 尝试列（BP-38）：>1 表示发生过级联/重试，标黄；tooltip 给出渠道轨迹。
+    // BP-38 补：每段为什么没接单（attempt_errors）也在 tooltip 里，失败腿
+    // 不再只活在 gateway.err.log 里（2026-12-12）。
     const chain = l.attempt_channels || '';
-    const att = l.attempts ? `${l.attempts}${chain.includes('→') ? ' ⤳' : ''}` : '—';
+    const why = l.attempt_errors || '';
+    const att = l.attempts ? `${l.attempts}${chain.includes('→') ? ' ⤳' : ''}${why ? ' ⚠' : ''}` : '—';
+    const attTitle = why ? `${chain} ｜ ${why}` : chain;
     const tps = effTps(l);
     const creditCell = l.channel === 'autoclaw'
       ? '<span class="muted" title="AutoClaw relay 不按请求回传积分；逐笔扣点见账号页「积分详情」">—</span>'
@@ -2187,7 +2191,7 @@ function renderLogRows(){
       <td>${esc(l.channel ? (chanNames[l.channel]||l.channel) : '未路由')}${l.degraded ? ' <span class="warn">(降级)</span>' : ''}</td>
       <td>${esc(l.account_label||l.account_id||'—')}</td>
       <td class="${esc(cls)}">${esc(l.status)}${l.error_class ? ' / '+esc(l.error_class) : ''}</td>
-      <td class="mono ${(l.attempts>1)?'warn':''}" title="${esc(chain)}">${esc(att)}</td>
+      <td class="mono ${(l.attempts>1)?'warn':''}" title="${esc(attTitle)}">${esc(att)}</td>
       <td class="mono">${effortCell(l)}</td>
       <td class="mono small">${esc(l.client_ip||'—')}</td>
       <td class="mono">${tokKnown ? (l.input_tokens||0) : '—'}</td><td class="mono">${tokKnown ? (l.output_tokens||0) : '—'}</td>

@@ -280,6 +280,13 @@ type RequestLog struct {
 	// cascade cost becomes visible in the panel instead of guesswork.
 	Attempts        int    `json:"attempts"`
 	AttemptChannels string `json:"attempt_channels,omitempty"`
+	// AttemptErrors explains each channel in AttemptChannels that did not
+	// serve: "autoclaw: bad_request 400: {"message":"非法模型"} | zcode:
+	// quota_exhausted...". The reason used to live only in the file log, so a
+	// request that succeeded on a fallback channel looked clean in the panel
+	// while every call paid a rejected first leg (field 2026-12-12: 168
+	// upstream 400s invisible in the request log).
+	AttemptErrors string `json:"attempt_errors,omitempty"`
 	// Credit is the upstream-reported credit consumption for this request
 	// (workbuddy usage.credit). 0 with CreditKnown=false means "no data"
 	// (quota-based channels report none) — BP-40.

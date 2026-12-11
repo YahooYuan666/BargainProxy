@@ -73,8 +73,9 @@ var modelSpecs = map[string]ModelSpec{
 	//     Present in zhipuai-coding-plan and zai-coding-plan; ABSENT from
 	//     zhipuai (pay-as-you-go) — i.e. it is a plan model.
 	//
-	//   AutoClaw's serving catalog (read 2026-11-25) — how AutoClaw serves it
-	//   under the id zai_glm-x-preview: contextWindow 1048576, maxTokens 307200,
+	//   AutoClaw's serving catalog (read 2026-11-25, re-read 2026-12-12) — how
+	//   AutoClaw serves it under the id zai_glm-5.4 (renamed from
+	//   zai_glm-x-preview): contextWindow 1048576, maxTokens 131072,
 	//   input ["image","text"], 2.25x credit.
 	//
 	// The second is a gate on one channel, the first is the model. Declaring the
@@ -275,10 +276,10 @@ var modelAliases = map[string]string{
 	// Qwen4 GA: canonical id plus its two upstream spellings (qoder's display
 	// name and lobster's lowercase id) and the retired preview spelling, kept
 	// as aliases so an old client still resolves to the GA spec.
-	"qwen4-max":          "qwen4-max",
-	"Qwen4-Max":          "qwen4-max",
-	"qwen4-max-preview":  "qwen4-max",
-	"Qwen4-Max-Preview":  "qwen4-max",
+	"qwen4-max":         "qwen4-max",
+	"Qwen4-Max":         "qwen4-max",
+	"qwen4-max-preview": "qwen4-max",
+	"Qwen4-Max-Preview": "qwen4-max",
 }
 
 // canonicalOf resolves an id to the row that describes it: itself when it has a

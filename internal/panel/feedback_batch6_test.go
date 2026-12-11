@@ -72,6 +72,7 @@ func TestEmbeddedPanelShipsNewLogColumnsAndDurationFormat(t *testing.T) {
 		"function fmtCredit(l)",
 		"function effTps(l)",
 		"attempt_channels",
+		"attempt_errors",
 		`<th class="mono">尝试</th>`,
 		`<th class="mono">消耗</th>`,
 		`<th class="mono">效率</th>`,

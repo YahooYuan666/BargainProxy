@@ -12,12 +12,13 @@ import (
 //
 // This is the table that was wrong for months: it carried ids the upstream no
 // longer lists (openclaw, openclaw/default, glm-5.2) and it was missing the
-// two models that were added (GLM-5.4 and GLM-5.3-FlashX-Legal). The reason
-// GLM-5.4 could hide is worth keeping in the test: it ships as
-// zai_glm-x-preview, so a table built from version numbers would never find it.
+// two models that were added (GLM-5.4 and GLM-5.3-FlashX-Legal). The id churn
+// on GLM-5.4 is worth keeping in the test: upstream renamed it from
+// zai_glm-x-preview to zai_glm-5.4 on 2026-12-12, and the old id is now
+// refused with 400 "非法模型".
 func TestCNModelsMatchTheLiveCatalog(t *testing.T) {
 	want := []string{
-		"zai_glm-x-preview",        // GLM-5.4 — the id carries no version number
+		"zai_glm-5.4",              // GLM-5.4 — renamed from zai_glm-x-preview
 		"zaicoding_glm-5.3",        // GLM-5.3
 		"zai_glm-5.3-flash",        // GLM-5.3-Flash
 		"zai_glm-5.3-flashx-legal", // GLM-5.3-FlashX-Legal

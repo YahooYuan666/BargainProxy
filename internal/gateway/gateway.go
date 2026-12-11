@@ -98,6 +98,11 @@ type Trace struct {
 	// end up with an empty account column, leaving "which account dropped this
 	// connection?" unanswerable (BP-107 field report, 2026-10-24).
 	LastAccount *model.Account
+	// Errors is one compact "channel: reason" per leg that was considered but
+	// did not serve (skip or failure). It is the panel-visible counterpart of
+	// the per-leg lines in the file log: attempts + channel names say "what was
+	// tried", this says "why it did not answer" (BP-38 follow-up, 2026-12-12).
+	Errors []string
 	// BadRequestResent pins the BP-168 flaky-400 resend to once per REQUEST
 	// (bindings included): a cascade that meets two lying 400s must not pay
 	// two resends.
@@ -207,6 +212,46 @@ func (t *Trace) note(channel string) {
 	if len(t.Channels) == 0 || t.Channels[len(t.Channels)-1] != channel {
 		t.Channels = append(t.Channels, channel)
 	}
+}
+
+// noteErr is note() plus the reason this leg did not serve, so a skip is never
+// counted without an explanation.
+func (t *Trace) noteErr(channel, reason string) {
+	t.note(channel)
+	t.addErr(channel, reason)
+}
+
+// addErr attaches a reason to a leg the caller already noted (a dispatched leg
+// returns its error after note() ran inside executeBinding).
+func (t *Trace) addErr(channel, reason string) {
+	if t == nil {
+		return
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "failed"
+	}
+	if r := []rune(reason); len(r) > 140 {
+		reason = string(r[:140]) + "…"
+	}
+	// A long cascade must not turn the audit row into a payload; the file log
+	// still has every line.
+	if len(t.Errors) >= 12 {
+		return
+	}
+	t.Errors = append(t.Errors, channel+": "+reason)
+}
+
+// attemptReason renders a leg error compactly for the request log: class and
+// status first (what the router acted on), then the upstream's own words.
+func attemptReason(err error) string {
+	if err == nil {
+		return ""
+	}
+	if ue, ok := uperr.As(err); ok {
+		return fmt.Sprintf("%s %d: %s", ue.Class, ue.Status, ue.Message)
+	}
+	return err.Error()
 }
 
 // maxAccountAttempts bounds rotation within one binding.
@@ -635,7 +680,7 @@ func (g *Gateway) Execute(ctx context.Context, req *ir.ChatRequest, emit driver.
 				// full (field 2026-10-25 14:56: one conversation's own earlier
 				// requests held every slot, the chain read trae→lobster with
 				// no workbuddy at all).
-				tr.note(binding.Channel)
+				tr.noteErr(binding.Channel, "pool busy (holder "+who+")")
 				// BP-251: say WHY in the log too. The trace is only visible
 				// after the fact in the panel; without a line here, "why did my
 				// request go to qoder" cannot be answered from the logs at all
@@ -664,6 +709,7 @@ func (g *Gateway) Execute(ctx context.Context, req *ir.ChatRequest, emit driver.
 		if binding.Channel == model.ChannelAutoClaw && ir.HasImages(req.Messages) && g.cfg.Channels.AutoClaw.RelayEnabled {
 			lastErr = uperr.New(uperr.ClassBadRequest, 400,
 				"autoclaw relay is text-only and cannot carry images; another channel is required")
+			tr.noteErr(binding.Channel, "relay is text-only (images not carried)")
 			continue
 		}
 		// BP-312 byte-budget gate: a channel with a MEASURED wire ceiling
@@ -681,7 +727,7 @@ func (g *Gateway) Execute(ctx context.Context, req *ir.ChatRequest, emit driver.
 				lastErr = uperr.New(uperr.ClassBadRequest, 413,
 					"%s rejects request bodies over %d bytes (estimated %d bytes); another channel is required",
 					binding.Channel, ceiling, requestBytes)
-				tr.note(binding.Channel)
+				tr.noteErr(binding.Channel, fmt.Sprintf("body %d bytes over the %d-byte wire ceiling", requestBytes, ceiling))
 				log.Printf("gateway: %s/%s skipped in pre-flight: estimated body %d bytes > %s wire ceiling %d bytes",
 					binding.Channel, req.Model, requestBytes, binding.Channel, ceiling)
 				continue
@@ -703,7 +749,7 @@ func (g *Gateway) Execute(ctx context.Context, req *ir.ChatRequest, emit driver.
 				// Same as the busy skip above: a binding skipped in pre-flight
 				// must still be named in the trace (BP-110), or the chain lies
 				// by omission about what was considered.
-				tr.note(binding.Channel)
+				tr.noteErr(binding.Channel, skippedReason(lastErr))
 				// BP-251: and named in the LOG, with the reason and the moment
 				// it becomes usable. Trace alone is invisible while the request
 				// is running — the operator asking "why did this go to qoder"
@@ -731,6 +777,9 @@ func (g *Gateway) Execute(ctx context.Context, req *ir.ChatRequest, emit driver.
 			return res, nil
 		}
 		lastErr = err
+		// The leg was already named inside executeBinding; add WHY it did not
+		// serve so a successful fallback still explains the rejected first leg.
+		tr.addErr(binding.Channel, attemptReason(err))
 		if ctx.Err() != nil {
 			return nil, err // parent context done: client gone / shutdown
 		}
