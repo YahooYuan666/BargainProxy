@@ -2649,7 +2649,17 @@ func (d *Driver) refreshOnce(ctx context.Context, creds *Creds) ([]byte, error) 
 			(uperr.IsEdgeBlock(data) || looksLikeHTML(data)) {
 			return nil, uperr.EdgeBlocked(resp.StatusCode, "workbuddy refresh: edge blocked: %s", truncate(data, 200))
 		}
-		return nil, uperr.New(uperr.ClassAuth, resp.StatusCode, "workbuddy refresh: %s", truncate(data, 200))
+		// BP-377 P3: carry the status, WWW-Authenticate challenge and a body
+		// snippet so a 401 can be told apart from an edge block/expired token
+		// without guessing from a truncated body alone.
+		diag := fmt.Sprintf("workbuddy refresh: status=%d", resp.StatusCode)
+		if auth := strings.TrimSpace(resp.Header.Get("WWW-Authenticate")); auth != "" {
+			diag += " www-authenticate=" + truncate([]byte(auth), 200)
+		}
+		if len(data) > 0 {
+			diag += " body=" + truncate(data, 200)
+		}
+		return nil, uperr.New(uperr.ClassAuth, resp.StatusCode, "%s", diag)
 	}
 	var env struct {
 		Data struct {

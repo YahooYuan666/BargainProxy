@@ -215,6 +215,9 @@ func TestAnthropicUsageFoldsCacheIntoTotal(t *testing.T) {
 	if !resp.Usage.CacheKnown || resp.Usage.CachedInputTokens != 75 {
 		t.Fatalf("cache = %+v", resp.Usage)
 	}
+	if !resp.Usage.CacheCreationKnown || resp.Usage.CacheCreationTokens != 5 {
+		t.Fatalf("cache creation not carried separately: %+v", resp.Usage)
+	}
 	if resp.Usage.OutputTokens != 2 {
 		t.Fatalf("OutputTokens = %d", resp.Usage.OutputTokens)
 	}

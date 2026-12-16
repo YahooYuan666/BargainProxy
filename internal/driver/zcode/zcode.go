@@ -727,6 +727,8 @@ func (d *Driver) parseAnthropicSSE(ctx context.Context, r io.Reader, call driver
 				total := u.InputTokens
 				if u.CacheCreationInputTokens != nil {
 					total += *u.CacheCreationInputTokens
+					usage.CacheCreationTokens = *u.CacheCreationInputTokens
+					usage.CacheCreationKnown = true
 				}
 				if u.CacheReadInputTokens != nil {
 					total += *u.CacheReadInputTokens

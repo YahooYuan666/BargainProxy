@@ -159,6 +159,15 @@ func ParseMessagesRequest(body []byte) (*ir.ChatRequest, error) {
 		}
 	}
 
+	// output_config.effort beside no thinking block (or thinking off) still
+	// carries the gear the client picked (BP-377 P3 / magpie a8158cd4): read
+	// it into RequestedEffort without turning thinking on.
+	if req.RequestedEffort == "" && w.OutputConfig != nil {
+		if lvl := strings.ToLower(strings.TrimSpace(w.OutputConfig.Effort)); lvl != "" {
+			req.RequestedEffort = lvl
+		}
+	}
+
 	// Structured output (output_config.format) — independent of thinking.
 	if w.OutputConfig != nil && w.OutputConfig.Format != nil {
 		switch w.OutputConfig.Format.Type {
@@ -601,11 +610,11 @@ type OutputTokensDetails struct {
 
 // UsageFromIR converts IR accounting into the Anthropic split: input_tokens
 // gets the uncached remainder, cache_read_input_tokens the cached subset
-// (only when the upstream reported cache accounting at all). cache_creation
-// stays absent — no upstream of ours reports a separate write count, and the
-// client-side total (input + creation + read) is preserved without it.
+// (only when the upstream reported cache accounting at all), and
+// cache_creation_input_tokens the write subset (only when the upstream
+// reported it — never inferred from the hit rate).
 func UsageFromIR(u ir.Usage) Usage {
-	out := Usage{InputTokens: u.InputTokens, OutputTokens: u.OutputTokens}
+	out := Usage{OutputTokens: u.OutputTokens}
 	// BP-355: the thinking subset, published under both extension names.
 	if u.ReasoningTokens > 0 {
 		out.OutputTokensDetails = &OutputTokensDetails{
@@ -613,19 +622,30 @@ func UsageFromIR(u ir.Usage) Usage {
 			ReasoningTokens: u.ReasoningTokens,
 		}
 	}
-	if !u.CacheKnown {
-		return out
+	remaining := u.InputTokens
+	if u.CacheKnown {
+		cached := u.CachedInputTokens
+		if cached < 0 {
+			cached = 0
+		}
+		if cached > remaining {
+			cached = remaining // upstream noise: never emit a negative prompt
+		}
+		remaining -= cached
+		out.CacheReadInputTokens = &cached
 	}
-	cached := u.CachedInputTokens
-	if cached < 0 {
-		cached = 0
+	if u.CacheCreationKnown {
+		created := u.CacheCreationTokens
+		if created < 0 {
+			created = 0
+		}
+		if created > remaining {
+			created = remaining
+		}
+		remaining -= created
+		out.CacheCreationInputTokens = &created
 	}
-	if cached > out.InputTokens {
-		cached = out.InputTokens // upstream noise: never emit a negative prompt
-	}
-	out.InputTokens -= cached
-	read := cached
-	out.CacheReadInputTokens = &read
+	out.InputTokens = remaining
 	return out
 }
 

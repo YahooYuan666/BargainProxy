@@ -316,6 +316,13 @@ type Usage struct {
 	InputTokens       int `json:"input_tokens"`
 	OutputTokens      int `json:"output_tokens"`
 	CachedInputTokens int `json:"cached_input_tokens,omitempty"`
+	// CacheCreationTokens is the subset of InputTokens written to the prefix
+	// cache when the upstream reports Anthropic's cache_creation_input_tokens
+	// separately (BP-377 P3). Kept apart so the Anthropic renderer can put it
+	// back on the wire instead of folding it into input_tokens forever.
+	CacheCreationTokens int `json:"cache_creation_tokens,omitempty"`
+	// CacheCreationKnown distinguishes a reported 0 from "never reported".
+	CacheCreationKnown bool `json:"cache_creation_known,omitempty"`
 	// CacheKnown marks whether the upstream reported prefix-cache accounting
 	// for this request at all. A reported 0-hit request must still count in the
 	// hit-rate denominator (BP-53) — without the flag those samples would be

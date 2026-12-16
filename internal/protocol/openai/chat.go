@@ -35,6 +35,10 @@ type ChatRequest struct {
 	Stream          bool           `json:"stream,omitempty"`
 	StreamOptions   *StreamOptions `json:"stream_options,omitempty"`
 	ReasoningEffort string         `json:"reasoning_effort,omitempty"`
+	// Reasoning carries the Responses-style {"effort": "..."} object some
+	// Chat clients (OpenRouter shape, magpie adb5bcf7) send instead of the
+	// flat reasoning_effort. Same meaning, alternate wire spelling.
+	Reasoning *WireReasoning `json:"reasoning,omitempty"`
 	// ParallelToolCalls is OpenAI's explicit switch. false must reach
 	// DisableParallel so an agent that needs serial tool rounds does not get
 	// a parallel batch it cannot execute.
@@ -63,6 +67,12 @@ type WireResponseFormat struct {
 // StreamOptions mirrors OpenAI's include_usage.
 type StreamOptions struct {
 	IncludeUsage bool `json:"include_usage,omitempty"`
+}
+
+// WireReasoning is the reasoning:{effort} object form (OpenRouter-style Chat
+// clients send it beside or instead of reasoning_effort).
+type WireReasoning struct {
+	Effort string `json:"effort,omitempty"`
 }
 
 // WireThinking accepts Anthropic-style thinking blocks some clients send.
@@ -182,7 +192,7 @@ var knownRequestFields = map[string]bool{
 	"model": true, "messages": true, "tools": true, "tool_choice": true,
 	"temperature": true, "top_p": true, "max_tokens": true,
 	"max_completion_tokens": true, "stop": true, "stream": true,
-	"stream_options": true, "reasoning_effort": true, "metadata": true,
+	"stream_options": true, "reasoning_effort": true, "reasoning": true, "metadata": true,
 	"conversation_id": true, "prompt_cache_key": true, "thinking": true,
 	"parallel_tool_calls": true, "n": true, "logprobs": true, "top_logprobs": true,
 	"response_format": true,
@@ -226,12 +236,16 @@ func ParseChatRequest(body []byte) (*ir.ChatRequest, error) {
 	if w.TopLogprobs != nil && *w.TopLogprobs > 0 {
 		return nil, fmt.Errorf("openai: top_logprobs is not supported; omit it or set it to 0")
 	}
+	effort := strings.TrimSpace(w.ReasoningEffort)
+	if effort == "" && w.Reasoning != nil {
+		effort = strings.TrimSpace(w.Reasoning.Effort)
+	}
 	req := &ir.ChatRequest{
 		Model:           strings.TrimSpace(w.Model),
 		Stream:          w.Stream,
 		Temperature:     w.Temperature,
 		TopP:            w.TopP,
-		RequestedEffort: w.ReasoningEffort,
+		RequestedEffort: effort,
 	}
 	if w.MaxCompletion > 0 {
 		req.MaxTokens = w.MaxCompletion
@@ -483,7 +497,11 @@ type Choice struct {
 	Index        int          `json:"index"`
 	Message      *RespMessage `json:"message,omitempty"`
 	Delta        *RespDelta   `json:"delta,omitempty"`
-	FinishReason *string      `json:"finish_reason"`
+	// Logprobs is emitted as an explicit null (this gateway never returns
+	// probabilities) so strict OpenAI-schema clients that require the key
+	// do not reject the response.
+	Logprobs     any     `json:"logprobs"`
+	FinishReason *string `json:"finish_reason"`
 }
 
 // RespMessage is the assistant message in non-streamed form.
