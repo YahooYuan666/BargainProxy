@@ -104,6 +104,9 @@ func (d *Driver) GenerateVideo(ctx context.Context, acc *model.Account, modelNam
 		return nil, uperr.New(uperr.ClassProtocol, 500, "workbuddy video: bad body: %v", err)
 	}
 	if sub.Code != 0 {
+		if sub.Code == 14401 {
+			return nil, classifyBusiness(14401, sub.Msg, modelName)
+		}
 		return nil, uperr.New(uperr.ClassBadRequest, 400,
 			"workbuddy video: code=%d %s", sub.Code, sub.Msg)
 	}

@@ -265,6 +265,14 @@ type ChatRequest struct {
 	// other drivers keep their existing behaviour and ignore it.
 	ResponseFormat *ResponseFormat
 
+	// CustomTools names the Responses `type:"custom"` (freeform) tools, which
+	// are bridged to a single-parameter chat function `input:string` on the
+	// way in (2026-12-16 scan, Coding2API 42f30efb / new-api f165fba6). The
+	// Responses egress restores a call to one of these names as a
+	// `custom_tool_call` item with the raw input; every other ingress leaves
+	// this nil.
+	CustomTools map[string]bool
+
 	// SessionKey drives sticky routing. The ingress derives it with a
 	// three-level fallback: explicit protocol metadata ids → cache_control
 	// marked-block digest → system+first-user prefix digest. Empty means

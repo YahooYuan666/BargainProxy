@@ -75,6 +75,23 @@ type WireReasoning struct {
 	Summary string `json:"summary,omitempty"`
 }
 
+// customToolNote is appended to a bridged custom tool's description so the
+// model puts the complete raw freeform text into the single `input` argument.
+const customToolNote = "Freeform custom tool: put the complete raw text input in the `input` string field; the client restores it verbatim."
+
+// customToolInput extracts the raw custom-tool input from the bridged chat
+// function arguments ({"input":"..."}). Anything else falls back to the
+// arguments string itself so bytes are never lost.
+func customToolInput(args string) string {
+	var v struct {
+		Input *string `json:"input"`
+	}
+	if json.Unmarshal([]byte(args), &v) == nil && v.Input != nil {
+		return *v.Input
+	}
+	return args
+}
+
 // WireTool: Responses uses flat {"type":"function","name":...,"parameters":...}.
 type WireTool struct {
 	Type        string         `json:"type"`
@@ -186,10 +203,40 @@ func ParseRequest(body []byte) (*ir.ChatRequest, error) {
 	}
 	req.Messages = append(req.Messages, msgs...)
 	for _, t := range w.Tools {
-		if t.Type != "" && t.Type != "function" {
-			continue
+		switch t.Type {
+		case "", "function":
+			req.Tools = append(req.Tools, ir.ToolDef{Name: t.Name, Description: t.Description, Parameters: t.Parameters})
+		case "custom":
+			// 2026-12-16 scan (Coding2API 42f30efb / new-api f165fba6): a
+			// Responses freeform tool (Codex apply_patch, type "custom") is
+			// bridged to a chat function taking one string `input`; the
+			// Responses egress restores a call by name as custom_tool_call.
+			name := strings.TrimSpace(t.Name)
+			if name == "" {
+				continue
+			}
+			desc := t.Description
+			if desc != "" {
+				desc += "\n\n"
+			}
+			desc += customToolNote
+			req.Tools = append(req.Tools, ir.ToolDef{
+				Name:        name,
+				Description: desc,
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"input": map[string]any{"type": "string"},
+					},
+					"required":             []string{"input"},
+					"additionalProperties": false,
+				},
+			})
+			if req.CustomTools == nil {
+				req.CustomTools = map[string]bool{}
+			}
+			req.CustomTools[name] = true
 		}
-		req.Tools = append(req.Tools, ir.ToolDef{Name: t.Name, Description: t.Description, Parameters: t.Parameters})
 	}
 	req.ToolChoice, req.ToolChoiceName, req.DisableParallel = ir.NormalizeToolChoice(w.ToolChoice)
 	if w.ParallelToolCalls != nil && !*w.ParallelToolCalls {
@@ -316,21 +363,34 @@ func parseInput(raw json.RawMessage) ([]ir.Message, error) {
 			callID, _ := item["call_id"].(string)
 			name, _ := item["name"].(string)
 			args, _ := item["arguments"].(string)
-			out = append(out, ir.Message{
+			out = appendAssistant(out, ir.Message{
 				Role:      ir.RoleAssistant,
 				ToolCalls: []ir.ToolCall{{ID: callID, Name: name, Arguments: args}},
 			})
-		case "function_call_output":
+		case "custom_tool_call":
+			// Bridged freeform tool call: the raw input rides in the chat
+			// function's single `input` argument.
 			callID, _ := item["call_id"].(string)
-			var text string
-			switch ov := item["output"].(type) {
-			case string:
-				text = ov
-			default:
-				if b, err := json.Marshal(ov); err == nil {
-					text = string(b)
-				}
+			name, _ := item["name"].(string)
+			if name == "" {
+				return nil, fmt.Errorf("responses: custom_tool_call.name must be a non-empty string")
 			}
+			input := ""
+			if v, present := item["input"]; present && v != nil {
+				s, ok := v.(string)
+				if !ok {
+					return nil, fmt.Errorf("responses: custom_tool_call.input must be a string")
+				}
+				input = s
+			}
+			args, _ := json.Marshal(map[string]string{"input": input})
+			out = appendAssistant(out, ir.Message{
+				Role:      ir.RoleAssistant,
+				ToolCalls: []ir.ToolCall{{ID: callID, Name: name, Arguments: string(args)}},
+			})
+		case "function_call_output", "custom_tool_call_output":
+			callID, _ := item["call_id"].(string)
+			text := outputTextOf(item)
 			// BP-335 (sub2api #8929): VS Code / Codex send IDE context as a
 			// STANDALONE function_call_output with NO call_id (the active file,
 			// the selection, the open tabs). As a tool message it has no call to
@@ -368,10 +428,45 @@ func parseInput(raw json.RawMessage) ([]ir.Message, error) {
 			} else if role == "system" || role == "developer" {
 				r = ir.RoleSystem
 			}
+			if role == "assistant" {
+				out = appendAssistant(out, ir.Message{Role: ir.RoleAssistant, Content: parts})
+				continue
+			}
 			out = append(out, ir.Message{Role: r, Content: parts})
 		}
 	}
 	return out, nil
+}
+
+// appendAssistant merges adjacent assistant items into ONE assistant message:
+// Codex sends reasoning / message / function_call / custom_tool_call as SEPARATE
+// consecutive items, and one chat assistant turn with text + tool_calls is what
+// the upstream expects (2026-12-16 scan, Coding2API 42f30efb).
+func appendAssistant(out []ir.Message, m ir.Message) []ir.Message {
+	if n := len(out); n > 0 && out[n-1].Role == ir.RoleAssistant {
+		prev := &out[n-1]
+		prev.Content = append(prev.Content, m.Content...)
+		prev.ToolCalls = append(prev.ToolCalls, m.ToolCalls...)
+		prev.Thinking = append(prev.Thinking, m.Thinking...)
+		return out
+	}
+	return append(out, m)
+}
+
+// outputTextOf renders a *_call_output item's output field as text: a string
+// as is, anything else as compact JSON.
+func outputTextOf(item map[string]any) string {
+	switch ov := item["output"].(type) {
+	case string:
+		return ov
+	case nil:
+		return ""
+	default:
+		if b, err := json.Marshal(ov); err == nil {
+			return string(b)
+		}
+		return ""
+	}
 }
 
 func parseContent(content any) ([]ir.ContentPart, error) {
@@ -486,6 +581,13 @@ func usageFromIR(u ir.Usage) *Usage {
 
 // Render builds a non-streamed response object.
 func Render(id, model string, createdAt int64, resp *ir.ChatResponse, outputText string) *ResponseObject {
+	return RenderWithCustom(id, model, createdAt, resp, outputText, nil)
+}
+
+// RenderWithCustom is Render plus the set of Responses `custom` (freeform)
+// tool names bridged on ingress: a call to one of them is restored as a
+// `custom_tool_call` item carrying the raw input (2026-12-16 scan).
+func RenderWithCustom(id, model string, createdAt int64, resp *ir.ChatResponse, outputText string, custom map[string]bool) *ResponseObject {
 	out := &ResponseObject{
 		ID:        id,
 		Object:    "response",
@@ -495,9 +597,19 @@ func Render(id, model string, createdAt int64, resp *ir.ChatResponse, outputText
 	}
 	// BP-181: a length-capped turn reports incomplete/max_output_tokens
 	// instead of a completed status that claims the answer is whole.
-	if resp != nil && resp.StopReason == ir.StopLength {
-		out.Status = "incomplete"
-		out.IncompleteDetails = &IncompleteDetails{Reason: "max_output_tokens"}
+	// 2026-12-16 scan (sub2api f80c2771 PR #9411): a content-filter refusal is
+	// the same "not a finished answer" — report incomplete/content_filter
+	// instead of completed, so the client knows the model was filtered.
+	// (Refusal text carrying is a separate item; here only the status.)
+	if resp != nil {
+		switch resp.StopReason {
+		case ir.StopLength:
+			out.Status = "incomplete"
+			out.IncompleteDetails = &IncompleteDetails{Reason: "max_output_tokens"}
+		case ir.StopContentFilter:
+			out.Status = "incomplete"
+			out.IncompleteDetails = &IncompleteDetails{Reason: "content_filter"}
+		}
 	}
 	// BP-350 (magpie 33b04b64, #7565): a function_call with "name":"" is
 	// replayed by the client and 400s the turn — and every later turn of the
@@ -507,7 +619,10 @@ func Render(id, model string, createdAt int64, resp *ir.ChatResponse, outputText
 	// A tool-only turn has no assistant message. Appending an empty
 	// output_text item before the function_call items makes clients render an
 	// empty answer and is not what the Chat→Responses reference emits.
-	if outputText != "" || len(calls) == 0 {
+	// A filtered turn with no text must not get a synthetic empty message
+	// either: the incomplete status is the honest output.
+	filteredNoText := resp != nil && resp.StopReason == ir.StopContentFilter && outputText == ""
+	if (outputText != "" || len(calls) == 0) && !filteredNoText {
 		msgItem := map[string]any{
 			"type":   "message",
 			"id":     "msg_" + id,
@@ -520,6 +635,17 @@ func Render(id, model string, createdAt int64, resp *ir.ChatResponse, outputText
 		out.Output = append(out.Output, msgItem)
 	}
 	for _, tc := range calls {
+		if custom[tc.Name] {
+			out.Output = append(out.Output, map[string]any{
+				"type":    "custom_tool_call",
+				"id":      "ctc_" + tc.ID,
+				"call_id": tc.ID,
+				"name":    tc.Name,
+				"input":   customToolInput(tc.Arguments),
+				"status":  "completed",
+			})
+			continue
+		}
 		out.Output = append(out.Output, map[string]any{
 			"type":      "function_call",
 			"id":        "fc_" + tc.ID,

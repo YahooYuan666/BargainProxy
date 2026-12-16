@@ -17,16 +17,17 @@ import "bargainproxy/internal/model"
 // noGlobalRealmTasks are the WorkBuddy tasks whose upstream build genuinely has
 // no counterpart for an international (realm=global) account:
 //
-//   - checkin:      the global build has no daily check-in programme
 //   - growth:       no growth centre ("成长中心")
 //   - travel:       the cat-travel patrol lives in the growth centre
 //   - blackcat:     the night-owl task is a growth task
 //
-// Activity reporting is deliberately NOT here: BP-117 measured that /v2/report
+// Check-in is NOT here any more: the international build opened its own daily
+// check-in on 2026-12-16 (25 credits/day + 3/7/14-day milestones, misakano
+// a81092f3 #391), so global accounts claim it like the CN ones.
+// Activity reporting was already absent: BP-117 measured that /v2/report
 // answers code=0 on workbuddy.ai and lights the streak, so global accounts do
 // report.
 var noGlobalRealmTasks = map[string]bool{
-	TaskCheckinWorkBuddy:  true,
 	TaskGrowthWorkBuddy:   true,
 	TaskTravelWorkBuddy:   true,
 	TaskBlackcatWorkBuddy: true,

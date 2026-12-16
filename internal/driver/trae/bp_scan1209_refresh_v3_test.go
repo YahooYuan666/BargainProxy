@@ -224,6 +224,7 @@ func TestScan1209BothExchangeFailuresReportV3Cause(t *testing.T) {
 	creds, _ := json.Marshal(map[string]any{
 		"access_token": "old", "refresh_token": "rt", "uid": "u1",
 		"device_id": "1501272580037859", "expires_at": time.Now().Add(-time.Hour).Unix(),
+		"machine_id": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	})
 	acc := &model.Account{ID: "trae:1", Channel: model.ChannelTrae, CredsJSON: creds}
 	err := d.Refresh(context.Background(), acc)

@@ -11,6 +11,8 @@
 // entirely — a smaller tool beats a 400.
 package aistudio
 
+import "strings"
+
 var schemaKeys = map[string]bool{
 	"type": true, "format": true, "description": true, "nullable": true,
 	"enum": true, "items": true, "properties": true, "required": true,
@@ -30,6 +32,14 @@ func sanitizeSchema(v any) map[string]any {
 			continue
 		}
 		switch k {
+		case "type":
+			typ, nullable := foldSchemaType(val)
+			if typ != "" {
+				out["type"] = typ
+			}
+			if nullable {
+				out["nullable"] = true
+			}
 		case "properties":
 			props, ok := val.(map[string]any)
 			if !ok {
@@ -69,4 +79,34 @@ func sanitizeSchema(v any) map[string]any {
 func hasKey(m map[string]any, k string) bool {
 	_, ok := m[k]
 	return ok
+}
+
+// foldSchemaType collapses a union type array (["string","null"]) into the
+// single type the Gemini OpenAPI subset accepts plus nullable:true. Google AI
+// Studio answers 400 "Proto field is not repeating, cannot start list" for an
+// array type, and the whole tools array goes with it (2026-12-16 scan, magpie
+// a9c6dd77 #9460; antigravity's geminiTypeField already folded this).
+// ["null"] leaves no type (nullable only); a union of two real types keeps
+// the first — the API has no union.
+func foldSchemaType(v any) (typ string, nullable bool) {
+	switch t := v.(type) {
+	case string:
+		return t, false
+	case []any:
+		for _, e := range t {
+			s, ok := e.(string)
+			if !ok {
+				continue
+			}
+			if strings.EqualFold(strings.TrimSpace(s), "null") {
+				nullable = true
+				continue
+			}
+			if typ == "" {
+				typ = s
+			}
+		}
+		return typ, nullable
+	}
+	return "", false
 }

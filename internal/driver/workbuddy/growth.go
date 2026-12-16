@@ -55,12 +55,23 @@ const (
 	// version=5.9.4, ideVersion 5.9.4, commit fa0a0901…) while CN stays
 	// 5.9.3 — the realms diverge again.
 	// 2026-12-06: both distributions moved to 5.12.3, bundled CLI 2.181.0.
-	// The old 5.9.3 / 5.9.4 numbers plus CLI 2.165.0 were two majors stale.
-	clientVersionCN     = "5.12.3"
-	clientVersionGlobal = "5.12.3"
-	cliVersionCN        = "2.181.0"
+	// 2026-12-16 scan (misakano workbuddy2api-panel 4065421a + 277745e3): CN
+	// moved to 5.13.1 (bundled CLI 2.185.0) and global to 5.12.5 (CLI 2.181.0);
+	// the /v2/report payload's commit/releaseDate come from each package's
+	// cli/package.json date. The old 5.12.3 / 2.181.0 pair and the 5.5.6
+	// report metadata were stale (preventive hygiene: traffic still worked).
+	clientVersionCN     = "5.13.1"
+	clientVersionGlobal = "5.12.5"
+	cliVersionCN        = "2.185.0"
 	cliVersionGlobal    = "2.181.0"
 	cliVersion          = cliVersionCN // legacy alias used by the growth/billing paths
+
+	// desktopCommit*/desktopReleaseDate*: the cli/package.json commit and
+	// date reported by /v2/report, per realm (2026-12-16 packages).
+	desktopCommitCN          = "61cd03a9f38abd03b26b467a1606cd7ee9ebdf1b"
+	desktopReleaseDateCN     = int64(1796898248490)
+	desktopCommitGlobal      = "fa32a818e8923b79bf4e17240ef9391f9ed128cb"
+	desktopReleaseDateGlobal = int64(1797266420316)
 	// BP-225 (misakano 847deb10): the REST/RPC family (node fetch — /v2/report,
 	// /v3/config, growth/claim) wears a DIFFERENT UA from the chat SDK chain:
 	// CN drops the repeated brand segment (two-segment, 26+ real captures),
@@ -273,6 +284,10 @@ type desktopEvent map[string]any
 
 func desktopFingerprint(creds *Creds) map[string]any {
 	now := time.Now().UnixMilli()
+	version, commit, releaseDate := clientVersionCN, desktopCommitCN, desktopReleaseDateCN
+	if creds != nil && creds.RealmOrDefault() == "global" {
+		version, commit, releaseDate = clientVersionGlobal, desktopCommitGlobal, desktopReleaseDateGlobal
+	}
 	return map[string]any{
 		"timezone":     "Asia/Shanghai",
 		"reportDelay":  2000,
@@ -280,15 +295,15 @@ func desktopFingerprint(creds *Creds) map[string]any {
 		"username":     creds.Nickname,
 		"userNickname": creds.Nickname,
 		"product":      "SaaS",
-		"releaseDate":  int64(1789036585355),
-		"commit":       "5f9692923c93033111c51ad7b003eb80204a9b75",
+		"releaseDate":  releaseDate,
+		"commit":       commit,
 		"ideName":      "WorkBuddy",
 		"ideType":      "WorkBuddy",
-		"ideVersion":   "5.5.6",
+		"ideVersion":   version,
 		"machineId":    deriveID(creds.UID, "machine"),
 		"sessionId":    deriveID(creds.UID, "session"),
 		"extName":      "workbuddy-desktop",
-		"extVersion":   "5.5.6",
+		"extVersion":   version,
 		"os":           "win32",
 		"arch":         "x64",
 		"osVersion":    "10.0.26220",

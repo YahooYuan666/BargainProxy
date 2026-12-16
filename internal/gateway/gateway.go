@@ -1802,7 +1802,7 @@ func (g *Gateway) executeBinding(ctx context.Context, binding router.Binding, re
 		// Guards: an explicit tiny max_tokens is a liveness probe and an empty
 		// answer is its honest result (same threshold the starved rescue uses);
 		// a client that asked for no output at all is not a failure either.
-		if streamErr == nil && emptyReplyOf(req, ledger) {
+		if streamErr == nil && emptyReplyOf(req, ledger, resp) {
 			streamErr = uperr.New(uperr.ClassEmptyReply, 0,
 				"%s: the turn ended cleanly with no output at all (no text, no reasoning, no tool call) — the upstream answered nothing",
 				binding.Channel)
