@@ -55,13 +55,7 @@ func TestBP279GiftClaim1004IsIneligible(t *testing.T) {
 // under 3.16.3's header and four of them claiming with code 0 the same
 // night under 3.17.2's (plugins 0.1.50 README, 11-04).
 func TestBP279GiftAppVersionCurrent(t *testing.T) {
-	// Tracks the official client version the billing plane serves: it moved
-	// past 3.17.2 (the 2026-11-04 figure) into the 4.x line; 4.0.0 is now
-	// refused with the empty envelope and upstream pins 4.2.0 (2026-12-16).
-	if giftAppVersion != "4.2.0" {
-		t.Fatalf("giftAppVersion = %q, want 4.2.0 (official client version the billing plane serves)", giftAppVersion)
-	}
-	if giftAppVersion != defaultAppVersion {
-		t.Fatalf("giftAppVersion %q and defaultAppVersion %q must track the same client build", giftAppVersion, defaultAppVersion)
+	if giftAppVersion != "3.17.2" {
+		t.Fatalf("giftAppVersion = %q, want 3.17.2 (six accounts all answered 1004 under 3.16.3; four claimed under 3.17.2)", giftAppVersion)
 	}
 }

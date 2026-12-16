@@ -52,12 +52,10 @@ func TestRefusedEnvelope(t *testing.T) {
 }
 
 func TestDefaultAppVersionRaisedForGate(t *testing.T) {
-	// The gate rolled on 2026-11-29 (1.0.7→4.0.0) and rolled AGAIN on
-	// 2026-12-16: zcode.z.ai now answers 4.0.0 with the empty
-	// {"code":0,"msg":"","logid":...} envelope, and the upstream client pin
-	// moved to 4.2.0 (plugins ad35e2b4 / zai-org/ZCode 82a618d4).
-	if defaultAppVersion != "4.2.0" {
-		t.Fatalf("defaultAppVersion = %q, want 4.2.0 (2026-12-16 version gate)", defaultAppVersion)
+	// The gate rolled with the 2026-11-29 upstream releases; 1.0.7 served
+	// until then and every older constant now collects empty envelopes.
+	if defaultAppVersion != "4.0.0" {
+		t.Fatalf("defaultAppVersion = %q, want 4.0.0 (BP-361 version gate)", defaultAppVersion)
 	}
 }
 

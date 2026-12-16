@@ -248,9 +248,6 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 		lw, ka := newStreamKeepalive(w, "")
 		defer ka.Stop()
 		sw := responses.NewStreamWriter(lw, lw, reqID, req.Model)
-		if len(req.CustomTools) > 0 {
-			sw.SetCustomTools(req.CustomTools)
-		}
 		if req.ReasoningSummary != "" {
 			sw.EnableReasoningSummary()
 		}
@@ -334,7 +331,7 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 	if created == 0 {
 		created = time.Now().Unix()
 	}
-	out := responses.RenderWithCustom(reqID, req.Model, created, result.Response, textBuf.String(), req.CustomTools)
+	out := responses.Render(reqID, req.Model, created, result.Response, textBuf.String())
 	if result.Degraded != "" {
 		w.Header().Set("X-BP-Served-Channel", result.Degraded)
 	}

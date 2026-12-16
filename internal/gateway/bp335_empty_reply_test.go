@@ -25,7 +25,7 @@ func emptyReq(maxTokens int) *ir.ChatRequest {
 
 // The headline shape: a clean termination with nothing in the ledger.
 func TestEmptyReplyDetected(t *testing.T) {
-	if !emptyReplyOf(emptyReq(100), &streamLedger{}, nil) {
+	if !emptyReplyOf(emptyReq(100), &streamLedger{}) {
 		t.Fatal("a clean turn with zero text/thinking/tools must be an empty reply")
 	}
 }
@@ -40,7 +40,7 @@ func TestEmptyReplyDetected(t *testing.T) {
 // below the probe floor.
 func TestEmptyReplySkipsProbes(t *testing.T) {
 	for _, mt := range []int{1, 8, minStarvedBudget - 1} {
-		if emptyReplyOf(emptyReq(mt), &streamLedger{}, nil) {
+		if emptyReplyOf(emptyReq(mt), &streamLedger{}) {
 			t.Fatalf("max_tokens=%d must not be treated as an empty reply", mt)
 		}
 	}
@@ -50,7 +50,7 @@ func TestEmptyReplySkipsProbes(t *testing.T) {
 // error — never a silent empty success.
 func TestEmptyReplyDetectedWithoutDeclaredBudget(t *testing.T) {
 	for _, mt := range []int{0, -1} {
-		if !emptyReplyOf(emptyReq(mt), &streamLedger{}, nil) {
+		if !emptyReplyOf(emptyReq(mt), &streamLedger{}) {
 			t.Fatalf("max_tokens=%d (no budget declared) must still be an empty reply", mt)
 		}
 	}
@@ -61,19 +61,19 @@ func TestEmptyReplyDetectedWithoutDeclaredBudget(t *testing.T) {
 func TestEmptyReplyRequiresNothingAtAll(t *testing.T) {
 	led := &streamLedger{}
 	led.text.WriteString("hi")
-	if emptyReplyOf(emptyReq(100), led, nil) {
+	if emptyReplyOf(emptyReq(100), led) {
 		t.Fatal("text must disqualify the empty-reply shape")
 	}
 
 	led = &streamLedger{}
 	led.thinking.WriteString("thinking...")
-	if emptyReplyOf(emptyReq(100), led, nil) {
+	if emptyReplyOf(emptyReq(100), led) {
 		t.Fatal("reasoning must disqualify the empty-reply shape (that is starved shape B's job)")
 	}
 
 	led = &streamLedger{}
 	led.sawTool = true
-	if emptyReplyOf(emptyReq(100), led, nil) {
+	if emptyReplyOf(emptyReq(100), led) {
 		t.Fatal("a tool call must disqualify the empty-reply shape")
 	}
 }
@@ -91,13 +91,13 @@ func TestEmptyReplyIsNotStarvedShape(t *testing.T) {
 	if _, ok := starvedRetryRequest(req, resp, &streamLedger{}); ok {
 		t.Fatal("an all-empty turn must not match the starved rescue (no length, no reasoning)")
 	}
-	if !emptyReplyOf(req, &streamLedger{}, nil) {
+	if !emptyReplyOf(req, &streamLedger{}) {
 		t.Fatal("...but it must match the empty-reply guard, or nothing catches it")
 	}
 }
 
 func TestEmptyReplyNilSafety(t *testing.T) {
-	if emptyReplyOf(nil, &streamLedger{}, nil) || emptyReplyOf(emptyReq(100), nil, nil) {
+	if emptyReplyOf(nil, &streamLedger{}) || emptyReplyOf(emptyReq(100), nil) {
 		t.Fatal("nil request or ledger must not report an empty reply")
 	}
 }

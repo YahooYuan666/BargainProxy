@@ -27,7 +27,6 @@ import (
 	"strings"
 	"time"
 
-	"bargainproxy/internal/driver/trae"
 	"bargainproxy/internal/model"
 )
 
@@ -338,10 +337,8 @@ func (p *Panel) handleTraeStart(w http.ResponseWriter, r *http.Request) {
 	state := randHex(16)
 	callbackURL := "http://" + ln.Addr().String() + "/authorize"
 	key := "t:" + state
-	// 2026-12-16 scan: the official SOLO pair is machineId = 64 hex, deviceId =
-	// decimal <= 2^52-2. The old random 32-hex device ids are answered 4011.
-	machineID := randomHex32(32)
-	deviceID := trae.NewLegalDeviceID()
+	machineID := randomHex32(16)
+	deviceID := randomHex32(16)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/authorize", func(cw http.ResponseWriter, cr *http.Request) {
@@ -431,7 +428,7 @@ func (p *Panel) handleTraeCallback(w http.ResponseWriter, r *http.Request, key s
 	// flow), fall back to fresh ids so the blob is never empty again.
 	dev := f.traeDevice
 	if dev == nil {
-		dev = &traeFlowDevice{MachineID: randomHex32(32), DeviceID: trae.NewLegalDeviceID()}
+		dev = &traeFlowDevice{MachineID: randomHex32(16), DeviceID: randomHex32(16)}
 	}
 	// enterprise is informational only; stash it in the credential blob.
 	credJSON, _ := json.Marshal(map[string]any{

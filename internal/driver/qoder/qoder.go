@@ -817,33 +817,19 @@ func (d *Driver) buildChatBody(call driver.ChatCall, rt *runtime, cat *ModelCata
 	if effErr != nil {
 		return nil, "", "", false, "", uperr.New(uperr.ClassBadRequest, 400, "qoder: %v", effErr)
 	}
-	effort = normalizeEffortAlias(effort)
 	// Snap the requested effort to the nearest level the model names
-	// (BP-98 Qoder-9; qoder2api-hub a80873ae #182): an unsupported level
-	// passed through is ignored or refused upstream, silently drifting from
-	// what the caller asked. A tie prefers the catalog's default gear. A
-	// model with a known catalog entry but NO gear table only understands
-	// none (thinking off): any other level is dropped instead of invented.
-	if caps := cat.Caps[qoderKey]; caps != nil {
-		if len(caps.Efforts) > 0 {
-			effort = fitEffort(effort, caps.Efforts, caps.DefaultEffort)
-		} else if effort != "" && effort != "none" {
-			effort = ""
-		}
+	// (BP-98 Qoder-9): an unsupported level passed through is ignored or
+	// refused upstream, silently drifting from what the caller asked.
+	if caps := cat.Caps[qoderKey]; caps != nil && len(caps.Efforts) > 0 && effort != "" && effort != "none" {
+		effort = fitEffort(effort, caps.Efforts)
 	}
 	params, perr := buildParameters(payload, effort, cat.maxOutputTokens(qoderKey))
 	if perr != nil {
 		return nil, "", "", false, "", uperr.New(uperr.ClassBadRequest, 400, "qoder: %v", perr)
 	}
 	b.Parameters = params
-	// is_reasoning follows the catalog's capability: is_reasoning=false stays
-	// false even when a level was requested (qoder2api-hub #182; the official
-	// client sends no level for those models, the gateway still forwards the
-	// caller's normalized level, a documented difference).
 	reasoningOn := cat.reasoningDefault(qoderKey)
-	if caps := cat.Caps[qoderKey]; caps != nil && !caps.IsReasoning {
-		reasoningOn = false
-	} else if effort != "" {
+	if effort != "" {
 		reasoningOn = effort != "none"
 	}
 	b.ModelConfig.IsReasoning = reasoningOn
@@ -2423,19 +2409,7 @@ func qoderNestedCallCount(body string) (queued bool, ok bool) {
 // ClassAuth, which pauses the account as if the token were bad and fires a
 // pointless refresh.
 func qoderQuotaFallback(body string) string {
-	// 2026-12-16 scan (plugins 266bf864, #2332): an international
-	// personal_ultra account with credits left but the day's allowance spent
-	// gets HTTP 403/401 "Daily allowance exhausted. Confirm to continue at
-	// 0.8 times the normal model price using credits." (also "User quota
-	// exhausted"). That is a plan quota, not a lapsed sign-in: keep the login,
-	// no refresh, 429 with the daily reset. Qoder's own code "105" is a
-	// lapsed sign-in even when the same prose rides along, so it wins.
-	if qoderBodyCode(body) == "105" || strings.Contains(body, `"code":"105"`) {
-		return ""
-	}
-	lower := strings.ToLower(body)
-	if strings.Contains(body, `"code":"110"`) || strings.Contains(lower, "billing daily count exceeded") ||
-		strings.Contains(lower, "daily allowance exhausted") || strings.Contains(lower, "user quota exhausted") {
+	if strings.Contains(body, `"code":"110"`) || strings.Contains(body, "Billing daily count exceeded") {
 		return "110"
 	}
 	if strings.Contains(body, `"code":"112"`) || strings.Contains(body, "pricingUrl") {

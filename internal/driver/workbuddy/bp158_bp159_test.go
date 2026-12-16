@@ -13,22 +13,22 @@ import (
 )
 
 // BP-158/BP-197/BP-225: the fingerprint must match the CURRENT desktop
-// builds — 2026-12-16 scan (misakano workbuddy2api-panel 4065421a + 277745e3):
-// CN moved to 5.13.1 (CLI 2.185.0), global to 5.12.5 (CLI 2.181.0). A real
-// international capture shows the UA is slug-first on BOTH segments
+// builds — both realms moved to 5.12.3 (bundled CLI 2.181.0) by 2026-12-06;
+// the old 5.9.3/5.9.4 + CLI 2.165.0 numbers were two majors stale. A real
+// 5.11.4 international capture shows the UA is slug-first on BOTH segments
 // (workbuddy-ai/... workbuddy-ai/... CLI/...), not the old mixed form.
 func TestBP158Fingerprints(t *testing.T) {
-	if !strings.Contains(desktopUA, "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0") {
-		t.Fatalf("CN UA = %q, want the 5.13.1 / CLI 2.185.0 build", desktopUA)
+	if !strings.Contains(desktopUA, "WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0") {
+		t.Fatalf("CN UA = %q, want the 5.12.3 / CLI 2.181.0 build", desktopUA)
 	}
-	if !strings.Contains(desktopUAGlobal, "workbuddy-ai/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0") {
-		t.Fatalf("global UA = %q, want the 5.12.5 intl build (both segments slug-first)", desktopUAGlobal)
+	if !strings.Contains(desktopUAGlobal, "workbuddy-ai/5.12.3 workbuddy-ai/5.12.3 CLI/2.181.0") {
+		t.Fatalf("global UA = %q, want the 5.12.3 intl build (both segments slug-first)", desktopUAGlobal)
 	}
 	// BP-225: the REST family wears a different UA on both realms.
-	if desktopUARestCN != "WorkBuddy/5.13.1 CLI/2.185.0" {
+	if desktopUARestCN != "WorkBuddy/5.12.3 CLI/2.181.0" {
 		t.Fatalf("CN REST UA = %q, want the two-segment form", desktopUARestCN)
 	}
-	if desktopUARestGlobal != "workbuddy-ai/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0" {
+	if desktopUARestGlobal != "workbuddy-ai/5.12.3 workbuddy-ai/5.12.3 CLI/2.181.0" {
 		t.Fatalf("global REST UA = %q, want the slug-first form", desktopUARestGlobal)
 	}
 }
