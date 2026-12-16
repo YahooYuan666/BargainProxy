@@ -118,9 +118,6 @@ func (d *Driver) mediaImage(ctx context.Context, acc *model.Account, body any) (
 		return nil, uperr.New(uperr.ClassInternal, 500, "workbuddy image: bad body: %v", err)
 	}
 	if out.Code != 0 {
-		if out.Code == 14401 {
-			return nil, classifyBusiness(14401, out.Msg, "")
-		}
 		return nil, uperr.New(uperr.ClassBadRequest, 400, "workbuddy image: code=%d %s", out.Code, out.Msg)
 	}
 	res := &driver.ImageResult{}

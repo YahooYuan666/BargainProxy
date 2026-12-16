@@ -49,12 +49,11 @@ func TestGlobalAccountLeavesNoGrowthLedgerRow(t *testing.T) {
 	}
 }
 
-// 2026-12-16 (#391): the international realm opened its daily check-in
-// (25 credits/day) — a global account now reaches daily-checkin like the CN
-// one, so a mixed channel checks in BOTH accounts.
-func TestGlobalCheckinRunsAlongsideCn(t *testing.T) {
+// The other half: when the channel also holds a cn account, the task runs for
+// that one and still leaves the global one alone.
+func TestGlobalIsSkippedButCnStillRuns(t *testing.T) {
 	sched, mock, p, st := buildScheduler(t)
-	ctx, cancel := context.WithTimeout(tasks.WithoutSpread(context.Background()), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
 	gcreds, _ := json.Marshal(map[string]any{
@@ -75,23 +74,20 @@ func TestGlobalCheckinRunsAlongsideCn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list task runs: %v", err)
 	}
-	var ran, ranGlobal int
+	var ran int
 	for _, r := range runs {
 		if r.TaskType != tasks.TaskCheckinWorkBuddy {
 			continue
 		}
 		ran++
 		if r.AccountID == "workbuddy:u-global" {
-			ranGlobal++
+			t.Fatalf("the global account got a checkin row: %+v", r)
 		}
 	}
 	if ran == 0 {
-		t.Fatalf("no checkin row at all; mock checkins=%d", mock.checkins)
+		t.Fatalf("the cn account did not run (no checkin row at all); mock checkins=%d", mock.checkins)
 	}
-	if ranGlobal == 0 {
-		t.Fatal("global account got no checkin row after the 2026-12-16 opening")
-	}
-	if mock.checkins != 2 {
-		t.Fatalf("checkins = %d, want 2 (cn + global)", mock.checkins)
+	if mock.checkins != 1 {
+		t.Fatalf("checkins = %d, want 1 (only the cn account)", mock.checkins)
 	}
 }

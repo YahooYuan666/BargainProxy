@@ -12,8 +12,7 @@ import (
 // X-Uid; the UG chain rides the CN package family.
 func TestBP229SOLOHeadersMatchTheRealClient(t *testing.T) {
 	req, _ := http.NewRequest("POST", "https://agent.trae.cn/solo", nil)
-	c := &Creds{AccessToken: "jwt", UID: "u1", DeviceID: "1234567890123456",
-		MachineID: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+	c := &Creds{AccessToken: "jwt", UID: "u1", DeviceID: "1234567890123456", MachineID: "mid"}
 	soloHeaders(req, c, true)
 	if got := req.Header.Get("User-Agent"); got != soloUserAgent || !strings.Contains(got, "TraeCN/1.107.1 Chrome/142.0.7444.235 Electron/39.2.7") {
 		t.Fatalf("UA = %q, want the full Chromium-family string", got)
@@ -35,7 +34,7 @@ func TestBP229SOLOHeadersMatchTheRealClient(t *testing.T) {
 		"Authorization":      "Cloud-IDE-JWT jwt",
 		"X-Ide-Token":        "jwt",
 		"X-Ide-Version-Type": "stable",
-		"X-Machine-Id":       "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		"X-Machine-Id":       "mid",
 		"X-Device-Id":        "1234567890123456",
 	} {
 		if got := req.Header.Get(k); got != want {

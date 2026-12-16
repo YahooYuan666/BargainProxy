@@ -1139,9 +1139,9 @@ func label(a *model.Account) string {
 // checkinWorkBuddy: official checkin + streak butler (redeem unlocked tiers
 // and draw the lottery) — the panel's 连登管家 loop.
 func (s *Scheduler) checkinWorkBuddy(ctx context.Context, acc *model.Account) (string, error) {
-	// 2026-12-16 scan (misakano7545/workbuddy2api-panel a81092f3, #391): the
-	// international realm opened its daily check-in (25 credits/day plus the
-	// 3/7/14-day milestones) — no realm gate here any more.
+	if acc.Realm == "global" {
+		return "skipped (global realm has no checkin)", nil
+	}
 	drv, ok := s.gw.Driver(model.ChannelWorkBuddy).(*workbuddy.Driver)
 	if !ok {
 		return "", fmt.Errorf("workbuddy driver not installed")

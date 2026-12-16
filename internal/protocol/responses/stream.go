@@ -23,10 +23,6 @@ type toolItemState struct {
 	name      string
 	args      strings.Builder
 	announced bool
-	// custom marks a Responses `custom` (freeform) tool bridged to a chat
-	// function: its deltas are buffered and emitted as
-	// custom_tool_call_input events on finish, never as function_call ones.
-	custom bool
 }
 
 // StreamWriter drives the Responses SSE state machine from IR events.
@@ -46,9 +42,6 @@ type StreamWriter struct {
 	textBuf   string
 	usage     *Usage
 	toolItems map[int]*toolItemState
-	// customTools names the Responses `custom` (freeform) tools: a call to
-	// one of them streams as custom_tool_call / custom_tool_call_input events.
-	customTools map[string]bool
 	// reasoning enables the Responses reasoning-summary event surface. It is
 	// requested by `reasoning.summary`; without it EvThinking stays dropped.
 	reasoning     bool
@@ -69,11 +62,6 @@ func NewStreamWriter(w io.Writer, flusher interface{ Flush() }, id, model string
 // EnableReasoningSummary turns EvThinking into the Responses reasoning-summary
 // event family. Call it only when the request carried reasoning.summary.
 func (s *StreamWriter) EnableReasoningSummary() { s.reasoning = true }
-
-// SetCustomTools names the Responses `custom` (freeform) tools bridged on
-// ingress. A tool call whose name is in the set is written back as
-// custom_tool_call with its raw input instead of function_call.
-func (s *StreamWriter) SetCustomTools(names map[string]bool) { s.customTools = names }
 
 // msgOutputIndex keeps the message after the reasoning item when a summary
 // was requested; without reasoning the old index 0 is preserved.
@@ -285,18 +273,10 @@ func (s *StreamWriter) Send(ev ir.StreamEvent) error {
 			}
 			if ev.ToolCall.Name != "" {
 				st.name = ev.ToolCall.Name
-				if s.customTools[ev.ToolCall.Name] {
-					st.custom = true
-				}
 			}
-		} else if s.customTools[st.name] {
-			st.custom = true
 		}
 		if st.itemID == "" {
 			st.itemID = toolItemID(ev.ToolIndex, st.callID)
-			if st.custom && strings.HasPrefix(st.itemID, "fc_") {
-				st.itemID = "ctc_" + strings.TrimPrefix(st.itemID, "fc_")
-			}
 		}
 		return s.announceToolItem(ev.ToolIndex, st)
 	case ir.EvToolArgs:
@@ -312,11 +292,6 @@ func (s *StreamWriter) Send(ev ir.StreamEvent) error {
 			return err
 		}
 		st.args.WriteString(ev.Delta)
-		if st.custom {
-			// custom_tool_call_input deltas are emitted from the decoded
-			// input on finish; the bridged JSON fragments never leave.
-			return nil
-		}
 		return s.event("response.function_call_arguments.delta", map[string]any{
 			"item_id": st.itemID, "output_index": s.toolOutputIndex(ev.ToolIndex), "delta": ev.Delta,
 		})
@@ -326,9 +301,7 @@ func (s *StreamWriter) Send(ev ir.StreamEvent) error {
 	case ir.EvDone:
 		// BP-181: a length-capped turn ends incomplete, not completed —
 		// Codex-class clients read the status to decide whether to continue.
-		// 2026-12-16 scan: a content_filter refusal is incomplete too, with
-		// its own details reason (sub2api f80c2771).
-		return s.finish(ev.Stop)
+		return s.finish(ev.Stop == ir.StopLength)
 	}
 	return nil
 }
@@ -368,13 +341,6 @@ func (s *StreamWriter) announceToolItem(toolIndex int, st *toolItemState) error 
 		return nil
 	}
 	st.announced = true
-	if st.custom {
-		item := map[string]any{
-			"type": "custom_tool_call", "id": st.itemID, "call_id": st.callID,
-			"name": st.name, "input": "", "status": "in_progress",
-		}
-		return s.event("response.output_item.added", map[string]any{"output_index": s.toolOutputIndex(toolIndex), "item": item})
-	}
 	item := map[string]any{
 		"type": "function_call", "id": st.itemID, "call_id": st.callID,
 		"name": st.name, "arguments": "", "status": "in_progress",
@@ -382,8 +348,7 @@ func (s *StreamWriter) announceToolItem(toolIndex int, st *toolItemState) error 
 	return s.event("response.output_item.added", map[string]any{"output_index": s.toolOutputIndex(toolIndex), "item": item})
 }
 
-func (s *StreamWriter) finish(stop ir.StopReason) error {
-	incomplete := stop == ir.StopLength || stop == ir.StopContentFilter
+func (s *StreamWriter) finish(incomplete bool) error {
 	if err := s.ensureCreated(); err != nil {
 		return err
 	}
@@ -409,30 +374,6 @@ func (s *StreamWriter) finish(stop ir.StopReason) error {
 		callID := st.callID
 		if callID == "" {
 			callID = st.itemID
-		}
-		if st.custom {
-			input := customToolInput(st.args.String())
-			if err := s.event("response.custom_tool_call_input.delta", map[string]any{
-				"item_id": st.itemID, "output_index": s.toolOutputIndex(toolIdx), "delta": input,
-			}); err != nil {
-				return err
-			}
-			if err := s.event("response.custom_tool_call_input.done", map[string]any{
-				"item_id": st.itemID, "output_index": s.toolOutputIndex(toolIdx), "input": input,
-			}); err != nil {
-				return err
-			}
-			item := map[string]any{
-				"type": "custom_tool_call", "id": st.itemID, "call_id": callID,
-				"name": st.name, "input": input, "status": "completed",
-			}
-			if err := s.event("response.output_item.done", map[string]any{
-				"output_index": s.toolOutputIndex(toolIdx), "item": item,
-			}); err != nil {
-				return err
-			}
-			s.outputs = append(s.outputs, item)
-			continue
 		}
 		if err := s.event("response.function_call_arguments.done", map[string]any{
 			"item_id": st.itemID, "output_index": s.toolOutputIndex(toolIdx), "arguments": args,
@@ -470,11 +411,7 @@ func (s *StreamWriter) finish(stop ir.StopReason) error {
 	}
 	env["output"] = outputs
 	if incomplete {
-		reason := "max_output_tokens"
-		if stop == ir.StopContentFilter {
-			reason = "content_filter"
-		}
-		env["incomplete_details"] = map[string]any{"reason": reason}
+		env["incomplete_details"] = map[string]any{"reason": "max_output_tokens"}
 	}
 	if s.usage != nil {
 		env["usage"] = s.usage

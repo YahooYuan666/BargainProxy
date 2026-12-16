@@ -284,22 +284,6 @@ func (d *Driver) Stream(ctx context.Context, call driver.ChatCall, emit driver.E
 		return nil, uperr.New(uperr.ClassBadRequest, 400, "workbuddy: build body: %v", err)
 	}
 	resp, err := d.postChat(ctx, creds, call, body, chatCompletionsPath)
-	// 11-128 advisory block: resend the SAME body on the same account, up to
-	// twice with 400ms/800ms backoff (advisoryResendMax / advisoryResendBase).
-	for attempt := 0; err != nil && attempt < advisoryResendMax; attempt++ {
-		ue, ok := err.(*uperr.Error)
-		if !ok || ue.Code != codeAdvisoryBlock {
-			break
-		}
-		delay := advisoryResendBase * time.Duration(attempt+1)
-		log.Printf("workbuddy: upstream advisory block (11-128); resend %d/%d in %s", attempt+1, advisoryResendMax, delay)
-		select {
-		case <-time.After(delay):
-		case <-ctx.Done():
-			return nil, uperr.New(uperr.ClassCanceled, 0, "workbuddy: advisory resend canceled: %v", ctx.Err())
-		}
-		resp, err = d.postChat(ctx, creds, call, body, chatCompletionsPath)
-	}
 	if err != nil {
 		// 11128 "illegal API invocation from an unapproved channel" is the
 		// channel check refusing the caller's *system prompt* — not the
@@ -1031,12 +1015,6 @@ func (d *Driver) parseStream(ctx context.Context, r io.Reader, call driver.ChatC
 		stop       ir.StopReason
 		gotUsage   bool
 		terminated bool
-		// 2026-12-16 scan: an abnormal finish_reason (abort/aborted/
-		// network_error/error) fails the turn, but the tail may still carry
-		// the usage frame — read up to a few frames more for it before
-		// returning the failure.
-		failedFinish string
-		drainLeft    int
 		// BP-296: lifts <think:SUF>…</think:SUF> leaked into content back into
 		// the thinking channel (stateful: tags split across deltas).
 		tt ThinkTag
@@ -1044,12 +1022,6 @@ func (d *Driver) parseStream(ctx context.Context, r io.Reader, call driver.ChatC
 	for sc.Scan() {
 		if err := ctx.Err(); err != nil {
 			return nil, uperr.New(uperr.ClassCanceled, 0, "workbuddy: stream canceled: %v", err)
-		}
-		if failedFinish != "" {
-			if drainLeft <= 0 {
-				break
-			}
-			drainLeft--
 		}
 		line := strings.TrimSpace(sc.Text())
 		if line == "" || strings.HasPrefix(line, ":") {
@@ -1167,14 +1139,10 @@ func (d *Driver) parseStream(ctx context.Context, r io.Reader, call driver.ChatC
 				// reporting a half answer as a success (ClassTransport: no
 				// account penalty; the gateway cascades or continues).
 				if ir.FinishReasonFailed(ch.FinishReason) {
-					// The frame may carry the usage itself — keep falling
-					// through to the usage handler and the drain below.
-					failedFinish = ch.FinishReason
-					drainLeft = 8
-				} else {
-					terminated = true
-					stop = mapFinish(ch.FinishReason)
+					return nil, uperr.NewFailedFinishTurn("workbuddy")
 				}
+				terminated = true
+				stop = mapFinish(ch.FinishReason)
 			}
 		}
 		if chunk.Usage != nil {
@@ -1218,11 +1186,6 @@ func (d *Driver) parseStream(ctx context.Context, r io.Reader, call driver.ChatC
 	}
 	if ctx.Err() != nil {
 		return nil, uperr.New(uperr.ClassCanceled, 0, "workbuddy: stream canceled: %v", ctx.Err())
-	}
-	if failedFinish != "" {
-		log.Printf("workbuddy: turn failed (finish_reason=%q) — tail usage in=%d out=%d",
-			failedFinish, usage.InputTokens, usage.OutputTokens)
-		return nil, uperr.NewFailedFinishTurn("workbuddy")
 	}
 	if !terminated {
 		return nil, uperr.New(uperr.ClassTransport, 0, "workbuddy: stream ended without terminal signal")
@@ -1542,16 +1505,6 @@ func attachQueueRetryAfter(e *uperr.Error, body []byte) {
 // classifyBusiness maps a business code to the error taxonomy.
 func classifyBusiness(code int, msg, upstreamModel string) *uperr.Error {
 	switch code {
-	case 14401:
-		// 2026-12-16 scan (misakano workbuddy2api-panel f9e1a25e): "Create
-		// image failed with error: Image model [X] route config not found" —
-		// this realm has NO route for the media model. Identity-independent:
-		// no account may be charged a strike for it (the old default
-		// ClassInternal walked the whole pool).
-		e := uperr.New(uperr.ClassNotFound, 404, "workbuddy: media model has no route in this realm (14401): %s", msg)
-		e.Code = "14401"
-		e.Model = upstreamModel
-		return e
 	case codeModelOffline:
 		// "model [X] is offline since 2026-12-03" (magpie f9e945a5,
 		// 2026-12-09 scan): the model was RETIRED upstream. The account is
@@ -2032,54 +1985,7 @@ func nakedHost(base string) string {
 }
 
 // classifyHTTP maps HTTP status + body to the taxonomy.
-// 2026-12-16 scan (misakano7545/workbuddy2api-panel 67c18f5d PR #358 +
-// niyouqianma/workbuddy2api-hub 641b9a8a/c29fdd30/564ccfbc): WorkBuddy's
-// "请求被拦截，请重新发送" / code 11-128 answer is an ADVISORY block, not a
-// content refusal and not an account problem. The same account resending the
-// SAME body passes — the reference retries twice with 400ms/800ms backoff.
-// Content-safety refusals ("blocked by security policy") are excluded.
-const (
-	advisoryResendMax = 2
-	codeAdvisoryBlock = "11-128"
-)
-
-var advisoryResendBase = 400 * time.Millisecond
-
-// isAdvisoryBlock recognises the resend-the-same-request answer. A content
-// safety refusal is never advisory; 11128 only counts here with the
-// request-illegal wording (the unapproved-channel 11128 keeps its own prompt
-// rewrite ladder in Stream).
-func isAdvisoryBlock(body string) bool {
-	lower := strings.ToLower(body)
-	if strings.Contains(lower, "blocked by security policy") {
-		return false
-	}
-	if strings.Contains(lower, "send it again") || strings.Contains(body, "请求被拦截") ||
-		strings.Contains(body, "重新发送") || strings.Contains(body, "重新發送") {
-		return true
-	}
-	hasCode := strings.Contains(body, `"11-128"`) || strings.Contains(body, `"code":11128`) || strings.Contains(body, `"code":"11128"`)
-	if !hasCode {
-		return false
-	}
-	// 11128's "unapproved channel" refusal is the prompt-shape refusal with
-	// its own rewrite ladder in Stream (BP-93/227/322) — never reroute that
-	// into same-body resends.
-	if strings.Contains(lower, "unapproved channel") {
-		return false
-	}
-	return strings.Contains(lower, "request illegal")
-}
-
 func classifyHTTP(status int, body []byte, upstreamModel string) *uperr.Error {
-	if status == http.StatusBadRequest && isAdvisoryBlock(string(body)) {
-		e := uperr.New(uperr.ClassBadRequest, 400, "workbuddy: upstream advisory block (11-128), resend the same request: %s", truncate(body, 300))
-		e.Code = codeAdvisoryBlock
-		if upstreamModel != "" {
-			e.Model = upstreamModel
-		}
-		return e
-	}
 	if code, msg, ok := detectBusinessError(body); ok {
 		e := classifyBusiness(code, msg, upstreamModel)
 		attachQueueRetryAfter(e, body)
@@ -2508,19 +2414,6 @@ func (d *Driver) ReportEvent(ctx context.Context, acc *model.Account, event map[
 
 // billingCall posts a JSON body to a billing/report endpoint with one
 // transient retry (upstream 5xx right after checkin is a known flake).
-// billingUserAgent is the billing family's UA: CN check-in paths
-// (daily-checkin and its activity precheck) ride the desktop Chromium UA since
-// 5.12.0 (upstream capture: WorkBuddy/5.13.1 Chrome/138... Electron/37.10.3);
-// every other billing call — global check-ins included — uses axios/1.16.1.
-func billingUserAgent(creds *Creds, path string) string {
-	if creds != nil && creds.RealmOrDefault() != "global" &&
-		(path == "/v2/billing/meter/daily-checkin" || path == checkinStatusPath) {
-		return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) WorkBuddy/" +
-			clientVersionCN + " Chrome/138.0.7204.251 Electron/37.10.3 Safari/537.36"
-	}
-	return "axios/1.16.1"
-}
-
 func (d *Driver) billingCall(ctx context.Context, creds *Creds, path string, body any, retries int) ([]byte, error) {
 	raw, _ := json.Marshal(body)
 	var lastErr error
@@ -2530,26 +2423,6 @@ func (d *Driver) billingCall(ctx context.Context, creds *Creds, path string, bod
 			return nil, err
 		}
 		req.Header.Set("Content-Type", "application/json")
-		// 2026-12-16 scan (misakano workbuddy2api-panel 4065421a): the billing
-		// family wears the desktop's own header set — CN check-in paths a
-		// Chromium WorkBuddy/<ver> UA, other calls axios/1.16.1; X-Domain per
-		// realm (OAuth only; a key account has no domain), X-Product, X-User-Id
-		// and a 32-hex X-Request-ID. Check-in worked before this, so these
-		// are fingerprint hygiene, not a functional fix.
-		req.Header.Set("Accept", "application/json, text/plain, */*")
-		req.Header.Set("User-Agent", billingUserAgent(creds, path))
-		req.Header.Set("X-Product", "SaaS")
-		req.Header.Set("X-Request-ID", strings.ReplaceAll(newUUIDv4(), "-", ""))
-		if creds.UID != "" {
-			req.Header.Set("X-User-Id", creds.UID)
-		}
-		if !creds.IsAPIKey() {
-			domain := "www.workbuddy.cn"
-			if creds.RealmOrDefault() == "global" {
-				domain = "www.workbuddy.ai"
-			}
-			req.Header.Set("X-Domain", domain)
-		}
 		req.Header.Set("Authorization", "Bearer "+creds.AccessToken)
 		if creds.DeviceToken != "" {
 			req.Header.Set("X-Device-Token", creds.DeviceToken)

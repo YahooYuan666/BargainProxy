@@ -21,7 +21,6 @@ import (
 	"bargainproxy/internal/driver"
 	"bargainproxy/internal/driver/lobster"
 	qoderpkg "bargainproxy/internal/driver/qoder"
-	traedrv "bargainproxy/internal/driver/trae"
 	"bargainproxy/internal/driver/zcode"
 	"bargainproxy/internal/gateway"
 	"bargainproxy/internal/model"
@@ -61,16 +60,16 @@ func (p *Panel) SetTaskRunner(tr TaskRunner) { p.taskRunner = tr }
 // --- state ---
 
 type accountView struct {
-	ID       string `json:"id"`
-	Channel  string `json:"channel"`
-	Nickname string `json:"nickname,omitempty"`
-	UID      string `json:"uid,omitempty"`
-	Realm    string `json:"realm,omitempty"`
+	ID          string `json:"id"`
+	Channel     string `json:"channel"`
+	Nickname    string `json:"nickname,omitempty"`
+	UID         string `json:"uid,omitempty"`
+	Realm       string `json:"realm,omitempty"`
 	// Email is the Google identity an agybridge account was signed in as.
 	// Without it the row shows only a nickname plus an opaque id hash, which
 	// tells an operator nothing about WHICH Google account it is
 	// (2026-11-25 field: the pool listed "v3 / agybridge:9e759e593f41").
-	Email       string `json:"email,omitempty"`
+	Email string `json:"email,omitempty"`
 	Disabled    bool   `json:"disabled"`
 	Paused      bool   `json:"paused"`
 	InFlight    int    `json:"in_flight"`
@@ -80,18 +79,18 @@ type accountView struct {
 	// reset time, "retry-after", "window", "backoff", "fixed", "human").
 	// The panel shows them so an operator does not have to guess why an
 	// account is out and when it returns (2026-10-22).
-	CooldownReason string `json:"cooldown_reason,omitempty"`
-	CooldownBy     string `json:"cooldown_by,omitempty"`
+	CooldownReason string                `json:"cooldown_reason,omitempty"`
+	CooldownBy     string                `json:"cooldown_by,omitempty"`
 	// RenewDead (BP-366, misakano #296): the refresh session is dead while
 	// the access token still answers. The panel pairs it with the AT
 	// countdown so a human knows when this account stops for good without a
 	// re-login — the BP-145 state was previously invisible.
-	RenewDead     bool                  `json:"renew_dead,omitempty"`
-	AccessExpires string                `json:"access_expires,omitempty"`
-	ModelCool     []modelCoolView       `json:"model_cooldowns,omitempty"`
-	Credits       *model.Credits        `json:"credits,omitempty"`
-	Windows       map[string]windowView `json:"windows,omitempty"`
-	LastUsed      string                `json:"last_used,omitempty"`
+	RenewDead     bool   `json:"renew_dead,omitempty"`
+	AccessExpires string `json:"access_expires,omitempty"`
+	ModelCool     []modelCoolView `json:"model_cooldowns,omitempty"`
+	Credits        *model.Credits        `json:"credits,omitempty"`
+	Windows        map[string]windowView `json:"windows,omitempty"`
+	LastUsed       string                `json:"last_used,omitempty"`
 }
 
 // modelCoolView is one unexpired (account, model) rate-limit hold for the
@@ -143,7 +142,7 @@ func (p *Panel) handleState(w http.ResponseWriter, r *http.Request) {
 		for _, a := range pl.AccountsLocked(ch) {
 			v := accountView{
 				ID: a.ID, Channel: a.Channel, Nickname: a.Nickname, UID: a.UID, Realm: a.Realm,
-				Email:    agybridgeEmail(a),
+				Email: agybridgeEmail(a),
 				Disabled: a.Disabled, Paused: a.Paused, InFlight: pl.InFlightLocked(a.ID),
 			}
 			if a.AccountCooldownUntil.After(time.Now()) {
@@ -455,18 +454,6 @@ func normalizeImport(channel string, raw json.RawMessage, label string) (*model.
 		}
 		if uid == "" {
 			return nil, fmt.Errorf("trae: uid missing (required for stable identity)")
-		}
-		// 2026-12-16 scan: Trae CN's chat endpoint answers 4011 for a device id
-		// that is not decimal <= 2^52-2 and wants a 64-hex machineId. Keep a
-		// legal pair from the imported blob (an official client's identity)
-		// and replace an illegal/absent one with fresh legal values.
-		defDev, _ := m["device_id"].(string)
-		defMach, _ := m["machine_id"].(string)
-		if !traedrv.LegalDeviceID(defDev) {
-			m["device_id"] = traedrv.NewLegalDeviceID()
-		}
-		if !traedrv.LegalMachineID(defMach) {
-			m["machine_id"] = traedrv.NewMachineID()
 		}
 		out, _ := json.Marshal(m)
 		return &model.Account{

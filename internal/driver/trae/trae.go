@@ -225,16 +225,11 @@ func soloHeaders(req *http.Request, c *Creds, stream bool) {
 	req.Header.Set("X-OS-Version", osVersion)
 	req.Header.Set("X-Device-Brand", deviceBrand)
 	req.Header.Set("Request-Traffic-Type", "prod")
-	// 2026-12-16 scan: the upstream validates X-Machine-Id (64 hex) and
-	// X-Device-Id (decimal <= 2^52-2). Old logins carry 32-hex devices and
-	// derived 16-digit ids that are out of range — every one of those is
-	// answered 4011 — so normalize at the send boundary as well as in
-	// backfillTraeDevice (accounts imported before that ran are still in DB).
-	if machine := normalizeTraeMachineID(c.MachineID, c.UID); machine != "" {
-		req.Header.Set("X-Machine-Id", machine)
+	if c.MachineID != "" {
+		req.Header.Set("X-Machine-Id", c.MachineID)
 	}
-	if device := normalizeTraeDeviceID(c.DeviceID, c.UID); device != "" {
-		req.Header.Set("X-Device-Id", device)
+	if c.DeviceID != "" {
+		req.Header.Set("X-Device-Id", c.DeviceID)
 	}
 }
 
@@ -271,7 +266,7 @@ func ugHeadersMode(req *http.Request, c *Creds, mapDevice bool) {
 	req.Header.Set("X-Lscbd-Platform", "windows")
 	req.Header.Set("X-SS-DP", "787976")
 	req.Header.Set("App-Version", ideVersion)
-	id := normalizeTraeDeviceID(c.DeviceID, c.UID)
+	id := c.DeviceID
 	if mapDevice {
 		id = ugDeviceID(c.DeviceID, c.UID)
 	}
@@ -328,76 +323,13 @@ func ugDeviceID(deviceID, uid string) string {
 	return n.String()
 }
 
-// maxTraeSoloDeviceID = 2^52 - 2 is the upper bound Trae CN's chat endpoint
-// applies to X-Device-Id after parsing it as a decimal number (2026-12-16
-// scan: misakano7545/traework2api-panel a8bbdbe8/70afec6b/7b7285ce, Coding2API
-// cdd35435/e76fb4d0/8497202a/ca753dff, plugins b54c504c). A value above it —
-// every 32-hex id and most random 16-digit numbers that start with 4-9 — is
-// answered 4011, and so is anything that is not plain ASCII digits. Length
-// alone is not the criterion (12-15 digits pass; leading zeros parse as the
-// same number).
-var maxTraeSoloDeviceID = big.NewInt(4503599627370494)
-
-// isLegalTraeDeviceID reports whether a stored X-Device-Id can be sent as is.
-func isLegalTraeDeviceID(dev string) bool {
-	if dev == "" {
-		return false
-	}
-	for i := 0; i < len(dev); i++ {
-		if dev[i] < '0' || dev[i] > '9' {
-			return false
-		}
-	}
-	v, ok := new(big.Int).SetString(dev, 10)
-	return ok && v.Cmp(maxTraeSoloDeviceID) <= 0
-}
-
-// isLegalTraeMachineID reports whether an X-Machine-Id has the official shape:
-// 32 bytes hex = 64 hex characters (the client's machineId, NOT a number).
-func isLegalTraeMachineID(id string) bool {
-	if len(id) != 64 {
-		return false
-	}
-	for i := 0; i < len(id); i++ {
-		c := id[i]
-		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
-			return false
-		}
-	}
-	return true
-}
-
-// normalizeTraeDeviceID keeps a legal stored id and otherwise derives a stable
-// legal one from the seed (the account's uid). An empty raw with no seed stays
-// empty — never a made-up id shared by every account.
-func normalizeTraeDeviceID(raw, seed string) string {
-	if isLegalTraeDeviceID(raw) {
-		return raw
-	}
-	if strings.TrimSpace(seed) == "" {
-		return ""
-	}
-	return deriveNumber16(seed)
-}
-
-// normalizeTraeMachineID keeps a legal 64-hex machine id and otherwise derives
-// a stable one from the seed (never a number: the official machineId is 32
-// bytes of hex).
-func normalizeTraeMachineID(raw, seed string) string {
-	if isLegalTraeMachineID(raw) {
-		return raw
-	}
-	if strings.TrimSpace(seed) == "" {
-		return ""
-	}
-	sum := sha256.Sum256([]byte("trae-cn-machine\x00" + seed))
-	return hex.EncodeToString(sum[:])
-}
-
 // deriveNumber16 is the STORED numeric identity fallback (BP-210's
-// no-client path): a stable number in [1e15, 4e15-1] (16 digits, first digit
-// 1-3, so always <= 2^52-2). Earlier it produced [1e15, 1e16-1], and ~55% of
-// that range is above the 2026-12-10 bound and answered 4011.
+// no-client path): a stable 16-digit number from the seed alone. It does
+// NOT follow ugDeviceID's 15-digit check-in shape — 0.2.30 measured only
+// the UG claim's x-device-id, and the device/machine identities riding
+// chat pages are never rotated ("chat requests and renewals keep the
+// device it signed in with"); the UG claim maps the stored id to 15
+// digits per request via ugDeviceID (BP-288).
 func deriveNumber16(seed string) string {
 	sum := sha256.Sum256([]byte("trae-cn-device\x00\x00" + seed))
 	hexv := hex.EncodeToString(sum[:])[:30]
@@ -405,38 +337,9 @@ func deriveNumber16(seed string) string {
 	if n == nil {
 		return ""
 	}
-	n.Mod(n, big.NewInt(3_000_000_000_000_000))
+	n.Mod(n, big.NewInt(9_000_000_000_000_000))
 	n.Add(n, big.NewInt(1_000_000_000_000_000))
 	return n.String()
-}
-
-// LegalDeviceID reports whether a Trae CN SOLO X-Device-Id passes the
-// upstream numeric bound (exposed for the panel's login/import code).
-func LegalDeviceID(dev string) bool { return isLegalTraeDeviceID(dev) }
-
-// LegalMachineID reports whether a machine id has the official 64-hex shape.
-func LegalMachineID(id string) bool { return isLegalTraeMachineID(id) }
-
-// NewLegalDeviceID mints a fresh legal 16-digit device id (first digit 1-3).
-func NewLegalDeviceID() string {
-	b := make([]byte, 8)
-	if _, err := rand.Read(b); err != nil {
-		return deriveNumber16("trae-device-" + time.Now().String())
-	}
-	n := new(big.Int).SetBytes(b[:7]) // 56 random bits
-	n.Mod(n, big.NewInt(3_000_000_000_000_000))
-	n.Add(n, big.NewInt(1_000_000_000_000_000))
-	return n.String()
-}
-
-// NewMachineID mints a fresh official-shape machine id (32 bytes hex).
-func NewMachineID() string {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		sum := sha256.Sum256([]byte(time.Now().String()))
-		return hex.EncodeToString(sum[:])
-	}
-	return hex.EncodeToString(b)
 }
 
 // Stream implements driver.Driver: OpenAI chat body -> SOLO body, forced
@@ -529,60 +432,7 @@ func (d *Driver) Stream(ctx context.Context, call driver.ChatCall, emit driver.E
 }
 
 // chatOnce performs one llm_utils_chat attempt (open SSE → IR events).
-// chatOnce performs the llm_utils_chat attempt (open SSE → IR events) with
-// the 2026-12-16 scan (magpie-community/plugins ff2bff3a #2513) pre-first-event
-// retry: the edge's own 502/503/504, a transport failure, or a quiet stream
-// that never wrote an event is asked again on the SAME account and SAME body
-// (same session_id, ≤2 retries, 400ms then 1200ms + jitter). An answer that
-// already wrote its first event is NEVER asked again — that would duplicate
-// what the client saw.
 func (d *Driver) chatOnce(ctx context.Context, creds *Creds, body []byte, call driver.ChatCall, emit driver.Emit) (*ir.ChatResponse, error) {
-	for attempt := 0; ; attempt++ {
-		emitted := false
-		wrapped := func(ev ir.StreamEvent) error {
-			emitted = true
-			return emit(ev)
-		}
-		resp, err := d.chatOnceAttempt(ctx, creds, body, call, wrapped)
-		if err == nil {
-			return resp, nil
-		}
-		if emitted || attempt >= len(traeAskWaits) || ctx.Err() != nil || !traeRetryablePreEvent(err) {
-			return nil, err
-		}
-		wait := traeAskWaits[attempt] + time.Duration(time.Now().UnixNano()%int64(100*time.Millisecond))
-		log.Printf("trae: pre-first-event failure (%v); asking again %d/%d in %s (same body/session)",
-			err, attempt+1, len(traeAskWaits), wait)
-		select {
-		case <-time.After(wait):
-		case <-ctx.Done():
-			return nil, uperr.New(uperr.ClassCanceled, 0, "trae: pre-event retry canceled: %v", ctx.Err())
-		}
-	}
-}
-
-// traeAskWaits is the reference's retry schedule (ASK_WAITS = 400, 1200 ms).
-// A var so tests can shorten it.
-var traeAskWaits = []time.Duration{400 * time.Millisecond, 1200 * time.Millisecond}
-
-// traeRetryablePreEvent reports whether a failure that produced no emission
-// is the transient edge kind worth asking again: transport/dial errors,
-// first-event timeout, or the edge's own HTTP 502/503/504. Business refusals
-// and 4xx are answers, never retried.
-func traeRetryablePreEvent(err error) bool {
-	ue, ok := uperr.As(err)
-	if !ok {
-		return false
-	}
-	switch ue.Class {
-	case uperr.ClassTransport, uperr.ClassUpstreamTimeout:
-		return ue.Status == 0 || ue.Status == 502 || ue.Status == 503 || ue.Status == 504
-	}
-	return false
-}
-
-// chatOnceAttempt performs one llm_utils_chat attempt (open SSE → IR events).
-func (d *Driver) chatOnceAttempt(ctx context.Context, creds *Creds, body []byte, call driver.ChatCall, emit driver.Emit) (*ir.ChatResponse, error) {
 	if creds.AccessToken == "" {
 		return nil, uperr.New(uperr.ClassAuth, 401, "trae: missing access token")
 	}
@@ -906,14 +756,9 @@ func parseSSE(ctx context.Context, r io.Reader, call driver.ChatCall, emit drive
 		stop       ir.StopReason
 		gotUsage   bool
 		terminated bool
-		// 2026-12-16 scan: abort/aborted/network_error/error finish reasons
-		// fail the turn, but the tail may still carry token_usage — read a few
-		// frames more for it before returning the failure.
-		failedFinish string
-		drainLeft    int
-		toolAcc      = map[int]*ir.ToolCall{}
-		toolOrder    []int
-		started      = map[int]bool{}
+		toolAcc    = map[int]*ir.ToolCall{}
+		toolOrder  []int
+		started    = map[int]bool{}
 	)
 	// Empty-completion forensics: keep the first frames and log them only when
 	// nothing came out of the stream — a silent empty answer is otherwise a
@@ -962,16 +807,13 @@ func parseSSE(ctx context.Context, r io.Reader, call driver.ChatCall, emit drive
 				}
 			}
 			if ch.FinishReason != "" {
-				// BP-222 + 2026-12-16 scan: "error"/"abort"/"aborted"/
-				// "network_error" is the vendor's word for a failed turn —
-				// fail the attempt, but first drain the tail for usage.
+				// BP-222: finish_reason "error" is the vendor's word for a
+				// failed turn — fail the attempt, never report it as a success.
 				if ir.FinishReasonFailed(ch.FinishReason) {
-					failedFinish = ch.FinishReason
-					drainLeft = 8
-				} else {
-					terminated = true
-					stop = mapFinish(ch.FinishReason)
+					return uperr.NewFailedFinishTurn("trae")
 				}
+				terminated = true
+				stop = mapFinish(ch.FinishReason)
 			}
 		}
 		if chunk.Usage != nil {
@@ -1154,15 +996,12 @@ func parseSSE(ctx context.Context, r io.Reader, call driver.ChatCall, emit drive
 				return nil
 			}
 			if d.FinishReason != "" {
-				// BP-222 + 2026-12-16 scan: the SOLO done event carries the
-				// same failed-turn words — fail the attempt after draining,
-				// instead of a success-shaped stop.
+				// BP-222: the SOLO done event carries the same "failed turn"
+				// word — fail the attempt instead of a success-shaped stop.
 				if ir.FinishReasonFailed(d.FinishReason) {
-					failedFinish = d.FinishReason
-					drainLeft = 8
-				} else {
-					stop = mapFinish(d.FinishReason)
+					return uperr.NewFailedFinishTurn("trae")
 				}
+				stop = mapFinish(d.FinishReason)
 			}
 			return nil
 		case "error":
@@ -1210,12 +1049,6 @@ scan:
 	for sc.Scan() {
 		if err := ctx.Err(); err != nil {
 			return nil, uperr.New(uperr.ClassCanceled, 0, "trae: stream canceled: %v", err)
-		}
-		if failedFinish != "" {
-			if drainLeft <= 0 {
-				break scan
-			}
-			drainLeft--
 		}
 		line := strings.TrimRight(sc.Text(), "\r")
 		trimmed := strings.TrimSpace(line)
@@ -1273,11 +1106,6 @@ scan:
 	}
 	if ctx.Err() != nil {
 		return nil, uperr.New(uperr.ClassCanceled, 0, "trae: stream canceled: %v", ctx.Err())
-	}
-	if failedFinish != "" {
-		log.Printf("trae: turn failed (finish_reason=%q) — tail usage in=%d out=%d",
-			failedFinish, usage.InputTokens, usage.OutputTokens)
-		return nil, uperr.NewFailedFinishTurn("trae")
 	}
 	if !terminated {
 		return nil, uperr.New(uperr.ClassTransport, 0, "trae: stream ended without terminal signal")
@@ -1342,26 +1170,17 @@ func mapFinish(reason string) ir.StopReason {
 // a frame may restate "everything so far" (also re-punctuated), so a blind
 // concatenation welds snapshots into broken JSON and the agent tool turn
 // dies downstream after a 200. Translation of magpie-community/plugins
-// packages/trae 0.2.19 → 0.2.69 (#2348) merge inside parts()/NativeCalls:
-//   - empty next: keep prev;
-//   - prev starts with next is NOT automatically "nothing new": a piece may
-//     be the start of what came before (`{"` opening an array's first object
-//     after `{"steps": [`, `***` opening a patch's second line, `*` after
-//     `*`). Only an EARLIER SNAPSHOT is dropped — prev already whole JSON, or
-//     next's whole first key equals prev's, or next == prev and >= 8 chars;
-//   - next extends prev (or prev is already a whole JSON value): take next;
-//   - next is the whole call re-sent under prev's first key while prev+next is
-//     not whole (plugins#24, re-punctuated resend): take next;
+// packages/trae 0.2.19 (merge inside parts() + resent() + done()):
+//   - empty / stale (prev already contains next): keep prev;
+//   - next extends prev, or prev is already a whole JSON value: take next;
+//   - next is a whole object re-sending the call under prev's first key
+//     while prev+next is not whole (plugins#24, re-punctuated resend): take next;
 //   - otherwise a true fragment: concatenate.
 func mergeArgs(prev, next string) string {
-	if next == "" {
+	if next == "" || strings.HasPrefix(prev, next) {
 		return prev
 	}
-	if strings.HasPrefix(prev, next) &&
-		(wholeJSON(prev) || sameFirstKey(prev, next) || (next == prev && len(next) >= 8)) {
-		return prev
-	}
-	if (next != prev && strings.HasPrefix(next, prev)) || wholeJSON(prev) {
+	if strings.HasPrefix(next, prev) || wholeJSON(prev) {
 		return next
 	}
 	if resentSnapshot(prev, next) {
@@ -1378,49 +1197,41 @@ func wholeJSON(s string) bool {
 	return json.Valid([]byte(s))
 }
 
-// firstKeyOf returns the first key a call's arguments open with, once that key
-// is whole. "" means the text has no whole first key yet (`{"` is a piece, not
-// a snapshot, and must not be compared as one).
-func firstKeyOf(s string) string {
-	s = strings.TrimLeftFunc(s, unicode.IsSpace)
-	if !strings.HasPrefix(s, "{") {
-		return ""
-	}
-	dec := json.NewDecoder(strings.NewReader(s))
-	tok, err := dec.Token()
-	if err != nil {
-		return ""
-	}
-	if d, ok := tok.(json.Delim); !ok || d != '{' {
-		return ""
-	}
-	tok, err = dec.Token()
-	if err != nil {
-		return ""
-	}
-	k, _ := tok.(string)
-	return k
-}
-
-// sameFirstKey says next opens with prev's first key, whole: a snapshot of the
-// same call, not a piece of it (a piece that opens an object, `{"`, has no key
-// yet — plugins 3fc24f0c #2348).
-func sameFirstKey(prev, next string) bool {
-	k := firstKeyOf(prev)
-	return k != "" && k == firstKeyOf(next)
-}
-
 // resentSnapshot reports whether next is the call's whole arguments sent
 // again after a partial snapshot — not a piece of them: SOLO resends a
 // snapshot whose punctuation is not the first one's, so it does not start
 // with prev. A whole object under the same first key as prev's, which prev
 // and it joined do not make whole (magpie 0.2.19 resent()).
 func resentSnapshot(prev, next string) bool {
+	firstKey := func(s string) string {
+		s = strings.TrimLeftFunc(s, unicode.IsSpace)
+		if !strings.HasPrefix(s, "{") {
+			return ""
+		}
+		var key string
+		dec := json.NewDecoder(strings.NewReader(s))
+		tok, err := dec.Token()
+		if err != nil {
+			return ""
+		}
+		if d, ok := tok.(json.Delim); !ok || d != '{' {
+			return ""
+		}
+		tok, err = dec.Token()
+		if err != nil {
+			return ""
+		}
+		if k, ok := tok.(string); ok {
+			key = k
+		}
+		return key
+	}
 	nt := strings.TrimLeftFunc(next, unicode.IsSpace)
 	if !strings.HasPrefix(nt, "{") || !wholeJSON(nt) || wholeJSON(prev+next) {
 		return false
 	}
-	return sameFirstKey(prev, next)
+	k := firstKey(prev)
+	return k != "" && k == firstKey(next)
 }
 
 func detectError(payload string) (int, string, bool) {
@@ -1796,21 +1607,10 @@ func (d *Driver) Checkin(ctx context.Context, acc *model.Account) (checkedIn boo
 				return true, st.Credits, true, nil
 			}
 			if !back.CheckedIn {
-				// 2026-12-16 scan (trae2api-hub c53f13c2 #31): the same egress
-				// can be refused silently or its status flip lags ~20s, so one
-				// delay + ONE more claim is the reference's confirm loop
-				// (CHECKIN_CONFIRM_DELAY_SECONDS=20, attempts=2). After that
-				// the day is reported ineligible, honestly, and not re-sent.
-				select {
-				case <-time.After(checkinConfirmDelay):
-				case <-ctx.Done():
-					return false, 0, false, uperr.New(uperr.ClassCanceled, 0, "trae checkin: %v", ctx.Err())
-				}
-				if aerr := d.claimCheckin(ctx, creds); aerr == nil {
-					if back2, serr2 := d.checkinStatus(ctx, creds, acc.ID); serr2 == nil && back2.CheckedIn {
-						return true, back2.Credits, true, nil
-					}
-				}
+				// Claimed code 0, day still not registered: report it honestly
+				// as ineligible so the ledger does not claim money that never
+				// arrived, and do not re-send the claim today (the upstream
+				// answers the same way).
 				return false, 0, true, &checkinCodeErr{
 					ue: uperr.New(uperr.ClassBadRequest, 200,
 						"trae: claim answered success but the day's check-in is not in — not retrying today"),
@@ -2328,11 +2128,6 @@ const (
 // traeOAuthHost is a var (not a const) so tests can point it at a mock.
 var traeOAuthHost = "https://api.trae.com.cn"
 
-// checkinConfirmDelay is the wait before the single confirm re-claim after a
-// code-0 claim whose status did not flip yet (reference: 20s, 2 attempts). A
-// var so tests can set it to zero.
-var checkinConfirmDelay = 20 * time.Second
-
 // traeRefreshSkew: only refresh when the JWT expires within this window (or
 // its expiry is unknown). The reference refreshes daily at hour 3 with a 24h
 // skew; our refresh task runs hourly, so a 24h skew against the ~24h TTL
@@ -2392,28 +2187,34 @@ func backfillTraeDevice(acc *model.Account) error {
 	if creds.UID == "" {
 		return nil
 	}
-	oldDev, oldMach := creds.DeviceID, creds.MachineID
-	// 2026-12-16 scan: Trae CN's chat endpoint now parses X-Device-Id as a
-	// decimal <= 2^52-2 and wants a 64-hex machineId; 32-hex devices and
-	// derived 16-digit ids above the bound are answered 4011. A local client's
-	// registered device wins when legal, a stored legal value survives a
-	// client-less scan, anything else becomes a stable legal value.
-	dev := creds.DeviceID
-	if real := clientDeviceFor(creds.UID); real != "" && isLegalTraeDeviceID(real) {
-		dev = real
-	}
-	creds.DeviceID = normalizeTraeDeviceID(dev, creds.UID)
-	creds.MachineID = normalizeTraeMachineID(creds.MachineID, creds.UID)
-	if creds.DeviceID == oldDev && creds.MachineID == oldMach {
+	if real := clientDeviceFor(creds.UID); real != "" {
+		if creds.DeviceID != real {
+			creds.DeviceID = real
+			if creds.MachineID == "" {
+				creds.MachineID = deriveNumber16(creds.UID + "-machine")
+			}
+			raw, err := json.Marshal(creds)
+			if err != nil {
+				return nil
+			}
+			acc.SetCredentials(raw)
+			acc.CredsDirty = true
+			log.Printf("trae: account %s now signs in on the local client's registered device (BP-210)", acc.ID)
+		}
 		return nil
 	}
+	if creds.DeviceID != "" {
+		return nil
+	}
+	creds.DeviceID = deriveNumber16(creds.UID)
+	creds.MachineID = deriveNumber16(creds.UID + "-machine")
 	raw, err := json.Marshal(creds)
 	if err != nil {
 		return nil
 	}
 	acc.SetCredentials(raw)
 	acc.CredsDirty = true
-	log.Printf("trae: device identity normalized for account %s (legal decimal device / 64-hex machine)", acc.ID)
+	log.Printf("trae: backfilled device identity for account %s (BP-98 TRAE-2)", acc.ID)
 	return nil
 }
 
@@ -2508,7 +2309,7 @@ func (d *Driver) exchangeV3(ctx context.Context, creds *Creds, cred *deviceproof
 	body := map[string]any{
 		"ClientID":     traeOAuthClient,
 		"RefreshToken": creds.RefreshToken,
-		"DeviceID":     normalizeTraeDeviceID(creds.DeviceID, creds.UID),
+		"DeviceID":     creds.DeviceID,
 		"PlatformCode": traePlatformCode,
 		"DeviceProof":  proof,
 	}

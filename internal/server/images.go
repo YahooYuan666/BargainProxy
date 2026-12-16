@@ -23,7 +23,6 @@ import (
 	"bargainproxy/internal/media"
 	"bargainproxy/internal/model"
 	"bargainproxy/internal/protocol/openai"
-	"bargainproxy/internal/uperr"
 )
 
 // supportedImageModels mirrors the reference whitelist's gemini entry; the
@@ -242,22 +241,6 @@ func (s *Server) handleImages(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
-		// 2026-12-16 scan: 14401 means this realm has no route for the media
-		// model — hide it from /v1/media/models for a short TTL so callers
-		// stop paying the same dead upstream call.
-		if ue, ok := uperr.As(err); ok && ue.Code == "14401" {
-			realm := ""
-			if outcome != nil && outcome.Account != nil {
-				realm = outcome.Account.Realm
-			}
-			if realm == "" && m.Realm != nil {
-				for _, r := range m.Realm {
-					realm = r
-					break
-				}
-			}
-			media.MarkGone(m.ID, realm)
-		}
 		status, class, _ := gateway.DescribeError(err)
 		logRow.Status = status
 		logRow.ErrorClass = class
@@ -298,9 +281,6 @@ func (s *Server) handleMediaModels(w http.ResponseWriter, r *http.Request) {
 	out := make([]map[string]any, 0, len(models))
 	for i := range models {
 		m := &models[i]
-		if media.ModelGone(*m) {
-			continue // answered 14401 for this realm recently
-		}
 		avail := false
 		channels := make([]string, 0, len(m.Upstream))
 		for ch := range m.Upstream {

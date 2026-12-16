@@ -67,45 +67,6 @@ func TestArgumentsPrefixRetransmitIgnored(t *testing.T) {
 	}
 }
 
-// TestArgumentsShortPrefixPieceKept pins plugins 3fc24f0c (#2348,
-// 2026-12-16 scan): a piece that happens to be the START of what came before
-// is new content, not a retransmit — gpt-6-luna / deepseek-v4.1-flash stream
-// `{"` opening an array's first object after `{"steps": [`, `***` opening a
-// patch's second line after `*** Begin Patch\n`, `*` after `*`. The old
-// unconditional HasPrefix drop turned `[{"title":` into `[title":`.
-func TestArgumentsShortPrefixPieceKept(t *testing.T) {
-	cases := []struct {
-		name, prev, next, want string
-	}{
-		{"brace opens first array object", `{"steps": [`, `{"`, `{"steps": [{"`},
-		{"asterisks open patch line", "*** Begin Patch\n*** Update File: proxy.js\n", "***", "*** Begin Patch\n*** Update File: proxy.js\n***"},
-		{"star after star", `*`, `*`, `**`},
-		{"short duplicate brace", `{"`, `{"`, `{"{"`},
-		{"snapshot under same whole first key dropped", `{"path":"abcdef","x":1`, `{"path":"ab`, `{"path":"abcdef","x":1`},
-		{"whole prev: prefix piece dropped", `{"a":1}`, `{"a":`, `{"a":1}`},
-		{"long exact duplicate dropped", `{"title":"x"}`, `{"title":"x"}`, `{"title":"x"}`},
-	}
-	for _, c := range cases {
-		if got := mergeArgs(c.prev, c.next); got != c.want {
-			t.Errorf("%s: mergeArgs(%q, %q) = %q, want %q", c.name, c.prev, c.next, got, c.want)
-		}
-	}
-}
-
-// TestArgumentsShortPrefixEndToEnd replays the reported update_steps shape:
-// the `{"` piece after `{"steps": [` must survive or the final arguments are
-// invalid JSON downstream.
-func TestArgumentsShortPrefixEndToEnd(t *testing.T) {
-	got := ""
-	for _, piece := range []string{`{"steps": [`, `{"`, `title`, `": "read proxy.js"`, `}`, `]}`} {
-		got = mergeArgs(got, piece)
-	}
-	var parsed map[string]any
-	if err := json.Unmarshal([]byte(got), &parsed); err != nil {
-		t.Fatalf("merged arguments are not JSON: %q: %v", got, err)
-	}
-}
-
 // TestArgumentsNewerSnapshotAfterWholePrev: prev is already a whole JSON
 // value and a new frame arrives — the new frame is "the arguments so far"
 // and wins (magpie 0.2.19 done(prev) branch).

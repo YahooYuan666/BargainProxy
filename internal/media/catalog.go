@@ -304,7 +304,7 @@ func Route(m *Model, preferred string) (channel, upstream string, ok bool) {
 func CapabilityModels(kind, param string) []string {
 	var out []string
 	for _, m := range Catalog() {
-		if m.Kind != kind || ModelGone(m) {
+		if m.Kind != kind {
 			continue
 		}
 		for _, p := range m.Params {

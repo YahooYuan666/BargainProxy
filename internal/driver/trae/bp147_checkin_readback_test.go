@@ -80,10 +80,6 @@ func TestSilentDropIsNotReportedAsClaimed(t *testing.T) {
 	srv := m.server(t)
 	defer srv.Close()
 
-	oldDelay := checkinConfirmDelay
-	checkinConfirmDelay = 0
-	t.Cleanup(func() { checkinConfirmDelay = oldDelay })
-
 	d := testDriver(srv.URL, srv.URL)
 	ok, credits, _, err := d.Checkin(context.Background(), testAccount())
 	if ok {
@@ -95,8 +91,8 @@ func TestSilentDropIsNotReportedAsClaimed(t *testing.T) {
 	if err == nil {
 		t.Fatalf("a silent drop must surface as an error so the ledger does not claim success")
 	}
-	if m.claims != 2 {
-		t.Fatalf("claims = %d, want 2 (one confirm re-claim after a silent drop, 2026-12-16 #31)", m.claims)
+	if m.claims != 1 {
+		t.Fatalf("claims = %d, want 1 (a drop is not re-sent today)", m.claims)
 	}
 }
 
