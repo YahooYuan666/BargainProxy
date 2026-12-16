@@ -29,13 +29,18 @@ func cnWB(id string) *model.Account {
 func TestFilterActionableDropsGlobalForGrowthFamily(t *testing.T) {
 	accts := []*model.Account{globalWB("g1"), cnWB("c1"), globalWB("g2")}
 	for _, task := range []string{
-		TaskGrowthWorkBuddy, TaskTravelWorkBuddy, TaskBlackcatWorkBuddy, TaskCheckinWorkBuddy,
+		TaskGrowthWorkBuddy, TaskTravelWorkBuddy, TaskBlackcatWorkBuddy,
 	} {
 		s := &Scheduler{}
 		got := s.filterActionable(task, accts)
 		if len(got) != 1 || got[0].ID != "c1" {
 			t.Errorf("%s: kept %d accounts (%v), want only c1", task, len(got), ids(got))
 		}
+	}
+	// 2026-12-16 (#391): global check-in opened — it must reach global too.
+	s := &Scheduler{}
+	if got := s.filterActionable(TaskCheckinWorkBuddy, accts); len(got) != 3 {
+		t.Errorf("checkin dropped global accounts: %v", ids(got))
 	}
 }
 

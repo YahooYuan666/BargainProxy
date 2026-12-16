@@ -47,10 +47,11 @@ const (
 	giftTouchPath   = "/api/v1/marketing/touch"
 	giftClaimPath   = "/api/v1/zcode-plan/billing/claim"
 
-	// giftAppVersion is the ZCode app build the billing plane expects (the
-	// plugin pins the same figure; the chat lane's defaultAppVersion 1.0.7
-	// predates it and reads as a different client).
-	giftAppVersion = "3.17.2"
+	// giftAppVersion is the ZCode app build the billing plane expects. It
+	// tracks the same official app version as the chat lane: 3.17.2 slipped
+	// into the 4.0.0 gate's empty 200 envelope and 4.0.0 was itself retired
+	// (2026-12-16 scan: upstream pins 4.2.0 for balance/gift as well).
+	giftAppVersion = "4.2.0"
 	giftPlatform   = "win32-x64"
 	giftLanguage   = "zh-CN"
 

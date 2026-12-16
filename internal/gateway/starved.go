@@ -72,7 +72,12 @@ const minStarvedBudget = 16
 //
 // The starved rescue does NOT cover this: shape A requires finish=length and
 // shape B requires reasoning to have streamed. Here there is neither.
-func emptyReplyOf(req *ir.ChatRequest, ledger *streamLedger) bool {
+//
+// 2026-12-16 scan (magpie 5cae96fa #7446): a filter refusal (content_filter /
+// refusal) or a cut at length with no body is the upstream's OWN verdict, not
+// a dead leg — retrying another account only spends quota on the same refusal
+// and may finally end 502. Those stop reasons are not empty replies.
+func emptyReplyOf(req *ir.ChatRequest, ledger *streamLedger, resp *ir.ChatResponse) bool {
 	if req == nil || ledger == nil {
 		return false
 	}
@@ -84,6 +89,12 @@ func emptyReplyOf(req *ir.ChatRequest, ledger *streamLedger) bool {
 	}
 	if ledger.sawTool || ledger.text.Len() > 0 || ledger.thinking.Len() > 0 {
 		return false
+	}
+	if resp != nil {
+		switch resp.StopReason {
+		case ir.StopContentFilter, ir.StopLength, ir.StopToolUse:
+			return false
+		}
 	}
 	return true
 }

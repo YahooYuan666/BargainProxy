@@ -222,9 +222,11 @@ func identityHeaders(req *http.Request, c *Creds, appVersion, sessionID string) 
 // 0.1.74 46ba1e4eb4 + magpie same day): an older one gets HTTP 200 +
 // {"code":0,"msg":""} with no content — refusedEnvelope below names it, and
 // marketing/Start-Plan reads answer empty to old versions too. 1.0.7 served
-// until the gate rolled (upstream plugins went 3.17.2→4.0.0 on 2026-11-29).
+// until the gate rolled (upstream plugins went 3.17.2→4.0.0 on 2026-11-29);
+// 4.0.0 itself was retired on 2026-12-16 (empty 200 envelope) and upstream
+// pins 4.2.0 (zai-org/ZCode 82a618d4, magpie-community/plugins ad35e2b4).
 // Raise it when the official client moves, not when this driver does.
-const defaultAppVersion = "4.0.0"
+const defaultAppVersion = "4.2.0"
 
 // Stream implements driver.Driver: IR -> Anthropic body -> start-plan
 // endpoint -> Anthropic SSE -> IR events.

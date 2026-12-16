@@ -141,7 +141,18 @@ func nameForKey(modelMap map[string]string, key string) string {
 	return ""
 }
 
+// reasoningCapability reads whether the model is a reasoning model. The
+// catalog's top-level `is_reasoning` is authoritative (2026-12-16 scan,
+// qoder2api-hub a80873ae #182: the official client's
+// capabilities.reasoning.supported = is_reasoning === true). The old order
+// let `thinking_config` win, so a CN DeepSeek-Flash entry (is_reasoning=false
+// but thinking_config naming low/high/max) read as a reasoning model and our
+// outbound ModelConfig.IsReasoning said true. thinking_config remains the
+// fallback when is_reasoning is absent.
 func reasoningCapability(m map[string]interface{}) bool {
+	if v, present := m["is_reasoning"]; present {
+		return enableFlag(v)
+	}
 	if tc, ok := m["thinking_config"]; ok {
 		if tcMap, isMap := tc.(map[string]interface{}); isMap {
 			enabled, present := tcMap["enabled"]
@@ -150,9 +161,6 @@ func reasoningCapability(m map[string]interface{}) bool {
 		if tc != nil {
 			return true
 		}
-	}
-	if v, present := m["is_reasoning"]; present {
-		return enableFlag(v)
 	}
 	return true
 }
@@ -228,10 +236,28 @@ func parseEfforts(m map[string]interface{}) ([]string, string) {
 	return efforts, def
 }
 
+// normalizeEffortAlias spells every "turn thinking off" spelling the models
+// send as none (off/disabled/false/0) and trims/lowercases the level.
+func normalizeEffortAlias(want string) string {
+	w := strings.ToLower(strings.TrimSpace(want))
+	switch w {
+	case "off", "disabled", "false", "0":
+		return "none"
+	}
+	return w
+}
+
 // fitEffort snaps a requested effort to the nearest level the model names
-// (magpie 0.2.30 fitEffort): exact wins; a tie prefers the higher level;
-// ultra aliases max first. Unknown/empty levels pass through unchanged.
-func fitEffort(want string, levels []string) string {
+// (magpie 0.2.30 fitEffort + qoder2api-hub a80873ae #182): exact wins; ultra
+// aliases max first; a tie prefers the catalog's default gear, then the
+// higher level; an unknown level goes to the default gear; "none" stays none.
+// levels empty: pass through unchanged (the caller decides whether a model
+// with no gear table may carry a level at all).
+func fitEffort(want string, levels []string, def string) string {
+	want = normalizeEffortAlias(want)
+	if want == "none" {
+		return want
+	}
 	if want == "ultra" {
 		for _, l := range levels {
 			if l == "max" {
@@ -250,9 +276,12 @@ func fitEffort(want string, levels []string) string {
 	}
 	at, ok := effortRank[want]
 	if !ok {
+		if def != "" {
+			return def
+		}
 		return want
 	}
-	best, dist := want, len(effortRank)
+	best, dist := "", len(effortRank)
 	for _, l := range levels {
 		i, ok := effortRank[l]
 		if !ok || l == "none" {
@@ -262,9 +291,22 @@ func fitEffort(want string, levels []string) string {
 		if d < 0 {
 			d = -d
 		}
-		if d < dist || (d == dist && i > at) {
+		switch {
+		case best == "" || d < dist:
 			best, dist = l, d
+		case d == dist:
+			if l == def && best != def {
+				best = l
+			} else if best != def && i > effortRank[best] {
+				best = l
+			}
 		}
+	}
+	if best == "" {
+		if def != "" {
+			return def
+		}
+		return want
 	}
 	return best
 }
